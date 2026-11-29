@@ -68,11 +68,20 @@ namespace Spor.Modules
             catch (Exception e) { c.Out.None("cannot read " + dir + ": " + e.Message); return; }
             if (pf.Length == 0) { c.Out.None("no .pf files in " + dir + " (prefetch disabled, wiped, or no access)"); return; }
 
-            var all = new List<Prog>();
+            // parse all .pf files first, then check the signatures the classification will ask for on several threads (Prewarm),
+            // then classify: one signature check after the other was most of this module's time
+            var parsed = new List<Pf>();
             foreach (var f in pf)
             {
-                try { var r = Read(f); if (r != null) all.Add(r); }
+                try { var r = Parse(f); if (r != null) parsed.Add(r); }
                 catch (Exception e) { c.Err.Add(Path.GetFileName(f) + ": " + e.Message); }
+            }
+            Signature.Prewarm(parsed.Where(r => r.Times.Max() >= c.Since).SelectMany(ToCheck).ToList());
+            var all = new List<Prog>();
+            foreach (var r in parsed)
+            {
+                try { all.Add(Classify(r)); }
+                catch (Exception e) { c.Err.Add(Path.GetFileName(r.File) + ": " + e.Message); }
             }
             ResolvePathless(all);
             // one entry per program path (a program has one .pf per command line / per process, e.g. Electron apps)
@@ -425,7 +434,33 @@ namespace Spor.Modules
             return null;
         }
 
-        Prog Read(string path)
+        /// <summary>A parsed .pf file: the program name in its header, its run times, its file name table and the program's own entry in it.</summary>
+        class Pf
+        {
+            public string File, Exe, Raw;
+            public List<DateTime> Times;
+            public string[] Files;
+        }
+
+        /// <summary>
+        /// The files whose signatures Classify, Harmless and the listing below may check for a program run in the window (Prewarm): the
+        /// program itself and its loaded files of signable types, without those in trusted locations (they are judged by location
+        /// only: dllhost lists hundreds of Windows DLLs) and app execution aliases (SignedOk checks their target).
+        /// </summary>
+        IEnumerable<string> ToCheck(Pf p)
+        {
+            if (p.Raw != null) yield return Real(p.Raw);
+            foreach (var f in p.Files)
+            {
+                var m = Vol.Match(f);
+                if (!m.Success) continue;
+                var rel = m.Groups[2].Value;
+                if (!Signature.Applies(rel) || (Rules.Whitelist && Rules.Trusted.IsMatch(rel)) || rel.IndexOf(@"\MICROSOFT\WINDOWSAPPS\", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                yield return Real(f);
+            }
+        }
+
+        Pf Parse(string path)
         {
             var b = File.ReadAllBytes(path);
             if (b.Length >= 8 && Encoding.ASCII.GetString(b, 0, 3) == "MAM")
@@ -444,7 +479,13 @@ namespace Spor.Modules
             if (off < 0 || len < 0 || off + len > b.Length) throw new Exception("bad file name table");
             var files = Encoding.Unicode.GetString(b, off, len).Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries);
             var raw = files.FirstOrDefault(f => f.IndexOf("\\" + exe, StringComparison.OrdinalIgnoreCase) >= 0);
-            var r = new Prog { Times = times, Raw = raw, Path = raw != null ? Real(raw) : exe, Exe = exe, PfHash = PfNameHash(path) };
+            return new Pf { File = path, Exe = exe, Raw = raw, Times = times, Files = files };
+        }
+
+        Prog Classify(Pf pf)
+        {
+            var (times, raw, exe, files) = (pf.Times, pf.Raw, pf.Exe, pf.Files);
+            var r = new Prog { Times = times, Raw = raw, Path = raw != null ? Real(raw) : exe, Exe = exe, PfHash = PfNameHash(pf.File) };
             bool recent = times.Max() >= c.Since;   // signature checks only for programs run in the time window
             foreach (var f in files.Distinct(Util.IC))
             {

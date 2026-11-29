@@ -27,7 +27,7 @@ A profile is a set of modules. In the window, choose it in the "Profile" list (t
 | `persistence` | PERSISTENCE                  | Run keys, services, scheduled tasks, Startup folders, WMI               |
 | `processes`   | RUNNING PROCESSES            | process list (WMI `Win32_Process`), loaded modules                      |
 | `defender`    | DEFENDER                     | Defender event log, MPLog, Defender settings, cleared event logs        |
-| `clickfix`    | CLICKFIX                     | Run dialog, Explorer address bar, PowerShell history                    |
+| `clickfix`    | CLICKFIX                     | Run dialog, Explorer address bar, PowerShell history, mapped drives, MountPoints2 shares, WebDAV client cache |
 | `remote`      | REMOTE ACCESS                | capability store, remote access tool logs and configs                   |
 | `network`     | NETWORK                      | SRUM, connections, DNS cache                                            |
 | `accounts`    | ACCOUNTS                     | local accounts, Security log                                            |
@@ -109,7 +109,9 @@ Files that Defender looked up in the cloud (MPLog), the current exclusions, and 
 
 ## clickfix
 
-The Run dialog history (RunMRU), the Explorer address bar (TypedPaths, also used by FileFix) and the PowerShell console history. Spor flags commands that download or run code and detects obfuscation.
+The Run dialog history (RunMRU), the Explorer address bar (TypedPaths, also used by FileFix) and the PowerShell console history. Spor flags commands that download or run code and detects obfuscation. That includes the ClickFix variants without PowerShell: `finger user@host` piped into cmd (CrashFix), `nslookup` (a command in a DNS answer), `cmdkey /add` or `/generic`, `net use`, `pushd` and `explorer` to a share on an Internet host (WebDAV; not a NAS name, a private IP or a `.local` / `.lan` / `.corp` name), and a Windows program copied out of System32 to run under another name. In the PowerShell history only the ones that run code count (finger, cmdkey, the copy, nslookup piped into cmd or PowerShell): `nslookup` and `net use` on their own are everyday commands there.
+
+**Network shares and WebDAV.** ClickFix with `net use`, `rundll32` or `regsvr32` runs its payload from a WebDAV share, and those traces stay after RunMRU is cleared. Per user: mapped drives (`HKCU\Network`, with the remote path and user name) and the shares Explorer opened (MountPoints2 keys `##host@SSL#DavWWWRoot#...`), each with its key time. Listed are WebDAV shares (`@SSL`, a port, `DavWWWRoot`), shares on Internet hosts and on public IPs; shares on the local network (a NAS name, a private IP, `.local` / `.lan` / `.corp`) are counted, and so are SharePoint and OneDrive (whitelist scope `webdav-host`; `-nowhitelist` lists them). Listed shares go to the timeline (`DAV`), not to SUMMARY: they are context for the Run dialog line. Then the WebDAV client cache (`TfsStore\Tfs_DAV` in the LocalService profile): its files have random names, so Spor reads the first 4 KB of each (up to 2000 files, 4 folder levels) and lists programs, DLLs and scripts by content with hash and signature, flagged `!webdav-payload` (SUMMARY). The WebClient service empties the cache when it stops, so an empty cache proves nothing. A program or script path on a WebDAV share gets `!webdav-payload` in every module (Prefetch, BAM, ShimCache, shortcuts).
 
 ## remote
 
@@ -154,7 +156,7 @@ The volume serials and drive letters of USB drives (now mounted, from ReadyBoost
 
 ## LOLBin copies (all modules)
 
-Copies of `MSBuild.exe`, `InstallUtil.exe`, `RegAsm.exe`, `RegSvcs.exe`, `AddInProcess.exe`, `aspnet_compiler.exe`, `wscript.exe`, `cscript.exe` and `mshta.exe` outside their usual folders get `!lolbin-copy`, wherever a file is shown on the timeline, in ShimCache, in Amcache (also by the original name Amcache recorded) and in DROP FOLDERS. They are found by the original name in the version resource, so a renamed copy is found too. A validly signed copy in Windows or Program Files is not flagged; the line says what makes a copy stronger (a signature that does not hold, the Hidden attribute, a Windows cache folder). Such a copy is never hidden by the signer whitelist.
+Copies of `MSBuild.exe`, `InstallUtil.exe`, `RegAsm.exe`, `RegSvcs.exe`, `AddInProcess.exe`, `aspnet_compiler.exe`, `wscript.exe`, `cscript.exe`, `mshta.exe` and `finger.exe` outside their usual folders get `!lolbin-copy`, wherever a file is shown on the timeline, in ShimCache, in Amcache (also by the original name Amcache recorded) and in DROP FOLDERS. They are found by the original name in the version resource, so a renamed copy is found too. A validly signed copy in Windows or Program Files is not flagged; the line says what makes a copy stronger (a signature that does not hold, the Hidden attribute, a Windows cache folder). Such a copy is never hidden by the signer whitelist.
 
 A copied file keeps the original's modification time, which ShimCache records. When another source saw the file and it was created after that time, the ShimCache time becomes a `shimcache:` detail of that source's line instead of a line (or a SUMMARY line) of its own at the old time.
 
@@ -215,6 +217,7 @@ What each flag means: LOG-FORMAT.md. Flags from the file name are set wherever a
 | `!com-hijack` | `persistence` |
 | `!defender-off`, `!defender-exclusion`, `!not-removed`, `!log-cleared` | `defender` |
 | `!suspicious` | `clickfix`, `persistence`, `processes` |
+| `!webdav-payload` | `clickfix` (WebDAV client cache), every module from a path on a WebDAV share |
 | `!hidden-account` | `accounts` |
 
 ## Signatures

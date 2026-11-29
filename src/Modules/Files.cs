@@ -185,6 +185,9 @@ namespace Spor.Modules
                 }
             }
 
+            // the checks below (well-known signer, Windows' own, timestomping candidates, the lines) ask for the signatures of nearly
+            // all of these: on several threads first (Signature.Prewarm)
+            Signature.Prewarm(found.Select(f => f.F.FullName).Concat(back.Select(b => b.F.FullName)).ToList());
             // per folder: up to PerDir files one by one, else one line for the folder (installers unpack hundreds of DLLs)
             int per = c.Opt.PerDir, withUrl = 0;
             // folders with a new program: padding next to one (same folder or the folder above) is a strong sign

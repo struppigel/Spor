@@ -57,6 +57,19 @@ namespace Spor.Modules
             int checkedCount = 0, noAccess = 0, nativeHosts = 0;
             var hidden = new Dictionary<string, int>(Util.IC);
             var t = new Table("@started", "[pid", "*program", "!status", "=parent", "command line", "arguments", "<flags");
+            // the programs and their modules outside trusted locations: their signatures on several threads first (Signature.Prewarm),
+            // the loop below then finds them checked
+            var modules = new Dictionary<int, List<string>>();
+            var toCheck = new List<string>();
+            foreach (var p in procs)
+            {
+                if (p.Pid == self || p.Pid <= 4 || string.IsNullOrEmpty(p.Path) || !Rules.DrivePath.IsMatch(p.Path)) continue;
+                toCheck.Add(c.RealCase(c.Long(p.Path)));
+                if (modules.ContainsKey(p.Pid)) continue;
+                var ms = modules[p.Pid] = Native.ProcessModules(p.Pid);
+                if (ms != null) toCheck.AddRange(ms.Skip(1).Select(m => c.RealCase(c.Long(m))).Where(m => Rules.DrivePath.IsMatch(m) && !Rules.InTrustedLocation(m)));
+            }
+            Signature.Prewarm(toCheck);
             foreach (var p in procs.OrderBy(p => p.Created ?? DateTime.MaxValue).ThenBy(p => p.Pid))
             {
                 if (p.Pid == self || p.Pid <= 4 || string.IsNullOrEmpty(p.Path) || !Rules.DrivePath.IsMatch(p.Path)) continue;
@@ -65,7 +78,7 @@ namespace Spor.Modules
                 bool outside = !Rules.InTrustedLocation(path);
                 bool signedOk = c.SignedOk(path);
                 bool argsBad = (Rules.Lol.IsMatch(path) || Rules.Interpreter.IsMatch(path)) && Rules.ArgsSuspicious(Cmd.Args(p.CommandLine));
-                var mods = Native.ProcessModules(p.Pid);
+                modules.TryGetValue(p.Pid, out var mods);
                 // unsigned modules from outside Windows and Program Files (the first module is the program itself)
                 var badMods = (mods ?? new List<string>()).Skip(1).Select(m => c.RealCase(c.Long(m))).Distinct(Util.IC)
                     .Where(m => Rules.DrivePath.IsMatch(m) && !Rules.InTrustedLocation(m) && Signature.Applies(m) && File.Exists(m) && !c.SignedOk(m)).ToList();

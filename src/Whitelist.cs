@@ -16,7 +16,7 @@ namespace Spor
 
         /// <summary>The module noise lists (scope "noise:&lt;module&gt;").</summary>
         public static readonly string[] NoiseModules = { "prefetch", "amcache", "exec", "files" };
-        static readonly string[] RegexScopes = { "staging", "script-noise", "breadcrumb", "aggr:staging" };
+        static readonly string[] RegexScopes = { "staging", "script-noise", "breadcrumb", "aggr:staging", "webdav-host" };
         static readonly string[] NameScopes = { "skip-dir", "stale-task", "locked-task", "aggr:pair" };
 
         /// <summary>A parsed whitelist file: the values of each scope, in file order.</summary>
@@ -94,6 +94,10 @@ namespace Spor
         public static Regex ScriptNoise => scriptNoise ?? (scriptNoise = new Regex(Joined(D, "script-noise"), Util.RX));
         /// <summary>NEW FILES: folders of empty marker files.</summary>
         public static Regex Breadcrumb => breadcrumb ?? (breadcrumb = new Regex(Joined(D, "breadcrumb"), Util.RX));
+
+        static Regex webDavHost;
+        /// <summary>CLICKFIX: hosts of WebDAV shares that are normal (SharePoint, OneDrive), against the host name only.</summary>
+        public static Regex WebDavHost => webDavHost ?? (webDavHost = new Regex(Joined(D, "webdav-host"), Util.RX));
 
         static Regex aggrStaging;
         /// <summary>Aggressive whitelist: more updater staging folders (NETWORK), against the path without its drive.</summary>

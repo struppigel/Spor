@@ -6,6 +6,7 @@
 # match: =text (the whole value), *text (part of it), /regex/ key=text (key: a lowercase literal every match contains).
 #        Case-insensitive; (?-i:...) where case matters. A regex without a key runs on every value: only for task, run, service, software.
 # Every row must match its own example (tests). Only patterns of recurring families; no one-off random names.
+# Rule id 0 = no FenrisHub rule yet (a family known from a report, not seen in a log): replace it once a rule exists.
 # No malicious domains in this file, in any column (match or example): it is embedded in Spor.exe, and malware domains in the
 # binary make antivirus engines flag Spor (VirusTotal). Domain rows only in Spor.autodetect.txt next to Spor.exe; examples use example.com.
 
@@ -205,3 +206,16 @@ path	/^[a-z]:\\Windows\\(System32|SysWOW64)\\[^\\]+\\(node\.exe|[^\\]+\.node)$/ 
 path	*\windows\system32\domainauthhost\	WEEVILPROXY	staging folder	C:\Windows\System32\DomainAuthHost\node.exe	10829
 cmd	*-exclusionprocess (get-process -pid $pid).mainmodule.modulename	WEEVILPROXY	loader task excludes its own process from Defender	powershell -cOmma Add-MpPreference -ExclusionProcess (Get-Process -PID $PID).MainModule.ModuleName -Force	11782
 registry	=hklm\software\microsoft\cryptography\oldmachineguid	WEEVILPROXY	old machine ID kept for after a reset or reinstall	HKLM\SOFTWARE\Microsoft\Cryptography\OldMachineGuid	11781
+
+# CrashFix (Microsoft / Huntress, January 2026: KongTuke ClickFix with a renamed finger.exe after a fake ad-blocker extension
+# crashes the browser; ModeloRAT in portable WinPython on domain-joined PCs). The extension ID is not matched here (no extension kind).
+cmd	/finger\.exe"?\s+"?(%te?mp%|[a-z]:\\[^"\s]*\\temp)\\/ key=finger.exe	CrashFix	finger.exe copied to Temp to run under another name (ClickFix)	copy C:\Windows\System32\finger.exe %temp%\x.exe	0
+cmd	/\\ct\.exe"?\s+[^\s@]+@/ key=\ct.exe	CrashFix	renamed finger.exe fetching the next stage (ClickFix)	C:\Users\anna\AppData\Local\Temp\ct.exe x@host	0
+path	/\\Temp\\ct\.exe$/ key=\ct.exe	CrashFix	renamed finger.exe copy	C:\Users\anna\AppData\Local\Temp\ct.exe	0
+path	/\\AppData\\Roaming\\script\.ps1$/ key=\script.ps1	CrashFix	PowerShell stage 2 (deletes itself after it ran)	C:\Users\anna\AppData\Roaming\script.ps1	0
+run	=MonitoringService	CrashFix	ModeloRAT Run entry (pythonw.exe)	MonitoringService	0
+cmd	/pythonw?\.exe"?\s+"?[^"]*\\modes\.py\b/ key=modes.py	CrashFix	ModeloRAT (modes.py)	C:\Users\anna\AppData\Roaming\x\pythonw.exe C:\Users\anna\AppData\Roaming\x\modes.py	0
+cmd	/\\(AppData|ProgramData)\\([^"]*\\)?WPy64-\d+\\[^"]*\\pythonw?\.exe/ key=\wpy64-	CrashFix	portable WinPython started from a user folder (ModeloRAT, also its copies under borrowed names)	"C:\Users\anna\AppData\Roaming\WPy64-31401\python\pythonw.exe" "C:\Users\anna\AppData\Roaming\Spotify\x.py"	0
+task	=\SoftwareProtection	CrashFix	second chain task: a renamed Python runs udp.pyw every 5 minutes	\SoftwareProtection	0
+cmd	/\brun\.exe"?\s+"?[^"]*\budp\.pyw/ key=udp.pyw	CrashFix	renamed Python running udp.pyw (second chain)	C:\Users\anna\AppData\Local\x\run.exe udp.pyw	0
+path	*\udp.pyw	CrashFix	second chain payload	C:\Users\anna\AppData\Local\x\udp.pyw	0

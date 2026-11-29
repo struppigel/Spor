@@ -25,7 +25,7 @@ namespace Spor
         static readonly Regex Root = new Regex(@"^([a-z]:\\(?:Program Files\\)?WindowsApps\\[^\\]+)\\(.+)$", Util.RX);
         const string CodeSigning = "1.3.6.1.5.5.7.3.3", SpcIndirectData = "1.3.6.1.4.1.311.2.1.4";
 
-        public static void Reset() => cache.Clear();
+        public static void Reset() { lock (cache) cache.Clear(); }
 
         class Pkg
         {
@@ -43,7 +43,8 @@ namespace Spor
             var m = Root.Match(path ?? "");
             if (!m.Success) return null;
             var r = new Signature.Result();
-            var pkg = Load(m.Groups[1].Value);
+            Pkg pkg;
+            lock (cache) pkg = Load(m.Groups[1].Value);   // Signature.Prewarm checks files on several threads; a package loads once
             if (pkg.Error != null) { r.Status = pkg.Error == "unsigned" ? "unsigned" : "invalid"; r.Reason = pkg.Error == "unsigned" ? null : pkg.Error; return r; }
             r.Signer = pkg.Signer + " (package)"; r.Thumbprint = pkg.Thumbprint;
             if (!pkg.Files.TryGetValue(m.Groups[2].Value, out var bm)) { r.Status = "invalid"; r.Reason = "file is not part of the signed package"; return r; }

@@ -81,6 +81,7 @@ namespace Spor
             ("SVC", "service installed or changed"),
             ("TSK", "scheduled task created, changed or deleted"),
             ("STA", "Startup folder item created"),
+            ("RST", "reset/setup hook file created or changed (C:\\Recovery\\OEM, Setup\\Scripts, unattend.xml)"),
             ("DRV", "Amcache: driver recorded"),
             ("DEF", "Defender event"),
             ("LOG", "event log cleared"),
@@ -90,6 +91,7 @@ namespace Spor
             ("RUN", "Run dialog (Win+R) used"),
             ("ADR", "Explorer address bar"),
             ("PSH", "PowerShell history written"),
+            ("DAV", "WebDAV or network share used"),
             ("RMM", "remote access tool"),
             ("USB", "USB storage device connected or disconnected"),
         };

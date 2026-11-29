@@ -19,10 +19,18 @@ namespace Spor.Modules
     {
         public string Id => "clickfix";
         public string Name => "CLICKFIX";
-        public string Description => "Run dialog, Explorer address bar, PowerShell history";
+        public string Description => "Run dialog, Explorer address bar, PowerShell history, network shares and WebDAV";
 
-        // command interpreters, download/execute patterns, URLs, WebDAV/public-IP UNC paths, captcha/verification text
-        static readonly Regex Sus = new Regex(@"powershell|pwsh|mshta|curl|wget|bitsadmin|certutil|msiexec|rundll32|regsvr32|wscript|cscript|conhost|forfiles|cmd(\.exe)?[""' ]+/[ck]|\b(iwr|irm|iex)\b|invoke-(webrequest|restmethod|expression)|downloadstring|downloadfile|frombase64|\s-e(nc|ncodedcommand)?\s+[a-z0-9+/=]{20}|https?://(?!(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?:[:/]|$))|\\\\[^\\\s]+@(ssl|\d+)|davwwwroot|\\\\(?!(10|127)\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)\d{1,3}(\.\d{1,3}){3}\\|captcha|verif|robot|human|ray id|cloudflare|(\w\^){3,}", Util.RX);
+        // net use / pushd / explorer to a share on a dotted host name (WebDAV ClickFix), not a NAS or a .local / .lan / .corp name;
+        // shares with @SSL / @port and on public IPs are in Sus already
+        const string ShareOut = @"\b(net(\.exe)?\s+use\s+([a-z*]:\s*)?|pushd\s+|explorer(\.exe)?""?\s+)""?\\\\" +
+                                @"(?![^\\\s""]*\.(" + WebDav.LanTlds + @")(?=[\\@\s""]|$))[^\\\s""]*[a-z0-9-]\.[a-z]{2,}(?=[\\@\s""]|$)";
+
+        // command interpreters, download/execute patterns, URLs, WebDAV/public-IP UNC paths, captcha/verification text; ClickFix
+        // through finger.exe (CrashFix), nslookup (DNS), cmdkey + a share, net use / pushd / explorer to a share, a System32 program
+        // copied out to run under another name
+        internal static readonly Regex Sus = new Regex(Rules.FingerAt + "|" + Rules.CmdkeyAdd + "|" + Rules.CopyOut + "|" + ShareOut + "|" +
+            @"\bnslookup(\.exe)?""?\s|powershell|pwsh|mshta|curl|wget|bitsadmin|certutil|msiexec|rundll32|regsvr32|wscript|cscript|conhost|forfiles|cmd(\.exe)?[""' ]+/[ck]|\b(iwr|irm|iex)\b|invoke-(webrequest|restmethod|expression)|downloadstring|downloadfile|frombase64|\s-e(nc|ncodedcommand)?\s+[a-z0-9+/=]{20}|https?://(?!(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?:[:/]|$))|\\\\[^\\\s]+@(ssl|\d+)|davwwwroot|\\\\(?!(10|127)\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)\d{1,3}(\.\d{1,3}){3}\\|captcha|verif|robot|human|ray id|cloudflare|(\w\^){3,}", Util.RX);
 
         // PowerShell history: commands that download or run code, and common obfuscation (backticks in words, 'a'+'b', [char] codes,
         // reversed strings, gcm i*x, $pshome[4], any -EncodedCommand spelling, long Base64)
@@ -96,6 +104,9 @@ namespace Spor.Modules
             if (counts.Count > 0) c.Out.Comment(string.Join("; ", counts));
             at.WriteTo(c.Out);
 
+            Shares(c);
+            DavCache(c);
+
             int max = c.Opt.HistoryMax, tail = c.Opt.HistoryTail;
             bool any = false;
             foreach (var p in c.Profiles)
@@ -155,6 +166,137 @@ namespace Spor.Modules
                 }
             }
             if (!any) { c.Out.Sub("PowerShell console history"); c.Out.None(); }
+        }
+
+        // ---------------------------------------------------------------- network shares and WebDAV
+        // ClickFix with net use / rundll32 / regsvr32 runs its payload from a WebDAV share: the mapped drive and the shares Explorer
+        // opened stay in the user's hive after RunMRU is cleared, and the WebDAV client keeps a copy of what it fetched.
+
+        static void Shares(Ctx c)
+        {
+            c.Out.Sub("Network shares and WebDAV: mapped drives and shares Explorer opened",
+                "Listed: WebDAV shares (@SSL, a port, DavWWWRoot) and shares on Internet hosts or public IPs; shares on the local network are counted.\n" +
+                "last written = when the drive was mapped / Explorer last saw the share.");
+            var t = new Table("@last written", "[user", "*share", "=source", "=kind", "user name");
+            var counts = new List<string>();
+            foreach (var h in c.Hives)
+            {
+                int drives = 0, shares = 0, listed = 0, hidden = 0;
+                void Entry(DateTime? lw, string source, string unc, string user, string verb)
+                {
+                    var kind = WebDav.Kind(unc);
+                    if (kind == null) return;
+                    var host = WebDav.ShareHost(unc)?.Host;
+                    if (Rules.Whitelist && host != null && Whitelist.WebDavHost.IsMatch(host)) { hidden++; return; }
+                    listed++;
+                    t.Add(Log.T(lw), h.User, unc, source, kind, string.IsNullOrEmpty(user) ? "-" : user);
+                    c.Observe("path", unc, lw, $"{source} {c.U(h.User)}{unc}");
+                    if (host != null && !System.Net.IPAddress.TryParse(host, out _)) c.Observe("domain", host, lw, $"{source} {c.U(h.User)}{unc}");
+                    c.Event(lw, "DAV", null, text: $"{c.U(h.User)}{verb} {unc} ({kind})");
+                }
+                try
+                {
+                    using (var net = h.Root.OpenSubKey("Network"))
+                        if (net != null)
+                            foreach (var letter in net.GetSubKeyNames())
+                                using (var k = net.OpenSubKey(letter))
+                                {
+                                    var remote = Convert.ToString(k?.GetValue("RemotePath")) ?? "";
+                                    if (remote.Length == 0) continue;
+                                    drives++;
+                                    var drive = "mapped drive " + letter.ToUpperInvariant() + ":";
+                                    Entry(Native.LastWrite(k), drive, remote, Convert.ToString(k.GetValue("UserName")), drive + " to");
+                                }
+                }
+                catch (Exception e) { c.Err.Add("Network drives of " + h.User + ": " + e.Message); }
+                try
+                {
+                    using (var mp = h.Root.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\MountPoints2"))
+                        if (mp != null)
+                            foreach (var n in mp.GetSubKeyNames())
+                            {
+                                var unc = WebDav.MountPointShare(n);
+                                if (unc == null) continue;
+                                shares++;
+                                using (var k = mp.OpenSubKey(n)) Entry(k != null ? Native.LastWrite(k) : null, "Explorer volume", unc, null, "Explorer opened");
+                            }
+                }
+                catch (Exception e) { c.Err.Add("MountPoints2 shares of " + h.User + ": " + e.Message); }
+                if (drives + shares > 0)
+                    counts.Add($"{h.User}: {Util.Plural(drives, "mapped drive", "mapped drives")}, {Util.Plural(shares, "share", "shares")} Explorer opened, " +
+                               $"{listed} listed" + (hidden > 0 ? $", {hidden} on SharePoint / OneDrive hidden" : ""));
+            }
+            if (counts.Count > 0) c.Out.Comment(string.Join("; ", counts));
+            t.WriteTo(c.Out);
+        }
+
+        const int CacheDepth = 4, CacheMax = 2000, HeadBytes = 4096;
+
+        /// <summary>The WebDAV client cache: programs, DLLs and scripts by content (!webdav-payload), the rest counted.</summary>
+        static void DavCache(Ctx c)
+        {
+            var dir = WebDav.CacheFolder;
+            c.Out.Sub("WebDAV client cache",
+                dir + "\nFiles the WebDAV client fetched (rundll32, regsvr32, a program started from a share): programs, DLLs and scripts by content\n" +
+                "(the names are random). The WebClient service empties it when it stops: an empty cache does not prove that nothing ran.");
+            var found = new List<(FileInfo F, string Kind)>();
+            int other = 0; bool denied = false;
+            void Walk(DirectoryInfo d, int depth)
+            {
+                FileSystemInfo[] items;
+                try { items = d.GetFileSystemInfos(); }
+                catch (UnauthorizedAccessException) { denied = true; return; }
+                catch (IOException) { return; }
+                foreach (var it in items)
+                {
+                    if (found.Count + other >= CacheMax) return;
+                    if ((it.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                    if (it is DirectoryInfo sub) { if (depth < CacheDepth) Walk(sub, depth + 1); }
+                    else if (it is FileInfo f)
+                    {
+                        var kind = WebDav.ContentKind(Head(f.FullName), f.Name);
+                        if (kind != null) found.Add((f, kind)); else other++;
+                    }
+                }
+            }
+            var root = new DirectoryInfo(dir);
+            if (root.Exists) Walk(root, 1);
+            else
+                try { Directory.GetDirectories(Path.GetDirectoryName(dir)); }   // TfsStore readable without Tfs_DAV: no cache yet
+                catch (UnauthorizedAccessException) { denied = true; }
+                catch (IOException) { }
+            if (denied) { c.Err.Add("WebDAV client cache " + dir + ": access denied"); c.Out.Comment("Not readable (access denied)."); }
+            if (other > 0) c.Out.Comment(Util.Plural(other, "other file", "other files") + " (no program or script)" + (found.Count + other >= CacheMax ? ", stopped at " + CacheMax : ""));
+            if (found.Count == 0) { if (!denied) c.Out.None(); return; }
+            var t = new Table("@created", "*file", "!status", "=kind", "size", "<flags");
+            foreach (var (f, kind) in found.OrderBy(x => x.F.CreationTimeUtc))
+            {
+                var (disp, st) = c.F(f.FullName);
+                var created = f.CreationTimeUtc;
+                var flags = new List<string> { WebDav.PayloadFlag };
+                var what = kind + " in the WebDAV client cache; " + f.Length + " bytes";
+                t.Add(Log.T(created), disp, st, kind, f.Length + " bytes", Rules.FlagCol(flags));
+                c.Observe("path", f.FullName, created);
+                // in the time window: SUMMARY through its timeline line; older: a SUMMARY line of its own
+                if (c.Event(created, "DAV", f.FullName, what, flags) == null) c.Find(created, Log.Item(disp, st), what, flags);
+            }
+            t.WriteTo(c.Out);
+        }
+
+        /// <summary>The first HeadBytes of a file (fewer for a short one); empty when it cannot be read.</summary>
+        static byte[] Head(string path)
+        {
+            try
+            {
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    var b = new byte[Math.Min(HeadBytes, fs.Length)];
+                    int n = 0, r;
+                    while (n < b.Length && (r = fs.Read(b, n, b.Length - n)) > 0) n += r;
+                    return n == b.Length ? b : b.Take(n).ToArray();
+                }
+            }
+            catch { return new byte[0]; }
         }
 
         /// <summary>

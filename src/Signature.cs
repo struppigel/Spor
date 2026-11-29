@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Diagnostics;
@@ -6,6 +7,8 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
 
 namespace Spor
@@ -27,25 +30,56 @@ namespace Spor
 
         static readonly Regex Signable = new Regex(@"\.(exe|dll|sys|scr|ocx|cpl|drv|com|efi|msi|msp|appx|msix)$", Util.RX);
         static readonly Regex Versioned = new Regex(@"\.(exe|dll|sys|scr|ocx|cpl|drv|com|efi|mui)$", Util.RX);
-        static readonly Dictionary<string, Result> cache = new Dictionary<string, Result>(Util.IC);
-        static bool online = true;   // revocation check may download CRLs; switched off when the PC is offline or it is slow
+        // concurrent: Prewarm checks files on several threads
+        static readonly ConcurrentDictionary<string, Result> cache = new ConcurrentDictionary<string, Result>(Util.IC);
+        static volatile bool online = true;   // revocation check may download CRLs; switched off when the PC is offline or it is slow
 
         public static bool Applies(string path) => Signable.IsMatch(path ?? "");
 
         /// <summary>Forget cached results (a new scan in the same window must see replaced files).</summary>
-        static readonly Dictionary<string, uint> catalogs = new Dictionary<string, uint>(Util.IC);
-        public static void Reset() { cache.Clear(); catalogs.Clear(); names.Clear(); online = true; Checks = 0; CheckTime = TimeSpan.Zero; Package.Reset(); }
+        static readonly ConcurrentDictionary<string, uint> catalogs = new ConcurrentDictionary<string, uint>(Util.IC);
+        public static void Reset() { cache.Clear(); catalogs.Clear(); names.Clear(); online = true; lock (stats) { Checks = 0; CheckTime = TimeSpan.Zero; } Package.Reset(); }
 
         /// <summary>Signature checks this scan (not the cached ones) and their time: the end line says where the scan's time goes.</summary>
         public static int Checks;
         public static TimeSpan CheckTime;
+        static readonly object stats = new object();
 
         public static Result Check(string path)
         {
             if (cache.TryGetValue(path, out var cached)) return cached;
             var sw = Stopwatch.StartNew();
             try { return CheckNew(path); }
-            finally { Checks++; CheckTime += sw.Elapsed; }
+            finally { lock (stats) { Checks++; CheckTime += sw.Elapsed; } }
+        }
+
+        /// <summary>Threads for Prewarm: WinVerifyTrust and the catalog lookup wait on the disk and the CRL cache as much as on the CPU.</summary>
+        internal static int PrewarmThreads => Math.Max(1, Math.Min(Environment.ProcessorCount, 8));
+
+        /// <summary>
+        /// Checks files in parallel ahead of the serial code that asks for them (Check then finds them in the cache), so a module that
+        /// knows its files up front does not wait for one signature check after the other. Only what Check would check: signable,
+        /// not cached yet, on disk. Changes no result: it fills the same cache. CheckTime gets the batch's wall-clock time (the scan's
+        /// time spent on it), Checks one per file.
+        /// </summary>
+        public static void Prewarm(IEnumerable<string> paths)
+        {
+            var todo = (paths ?? Enumerable.Empty<string>())
+                .Where(p => !string.IsNullOrEmpty(p) && Applies(p) && !cache.ContainsKey(p))
+                .Distinct(Util.IC).Where(File.Exists).ToList();
+            if (todo.Count == 0) return;
+            var sw = Stopwatch.StartNew();
+            int done = 0;
+            try
+            {
+                Parallel.ForEach(todo, new ParallelOptions { MaxDegreeOfParallelism = PrewarmThreads }, p =>
+                {
+                    try { CheckNew(p); Interlocked.Increment(ref done); }
+                    catch { }   // not cached: the serial Check tries again
+                });
+            }
+            catch { }
+            lock (stats) { Checks += done; CheckTime += sw.Elapsed; }
         }
 
         static Result CheckNew(string path)
@@ -148,7 +182,7 @@ namespace Spor
             catch { return null; }
         }
 
-        static readonly Dictionary<string, (string Original, string Internal)> names = new Dictionary<string, (string, string)>(Util.IC);
+        static readonly ConcurrentDictionary<string, (string Original, string Internal)> names = new ConcurrentDictionary<string, (string, string)>(Util.IC);
 
         /// <summary>OriginalFilename and InternalName of the version resource (null when missing), cached.</summary>
         public static (string Original, string Internal) Names(string path)

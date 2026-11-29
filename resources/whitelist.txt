@@ -17,6 +17,7 @@
 #   skip-dir         name   NEW FILES: folder names not searched (caches, package folders)
 #   stale-task       task => program   PERSISTENCE: Windows tasks whose System32 program feature updates remove
 #   locked-task      task   PERSISTENCE: Windows tasks only SYSTEM can read (access denied is counted, not an error)
+#   webdav-host      regex  CLICKFIX: hosts of WebDAV shares that are normal (against the host name only, not a path)
 # Aggressive whitelist (command line -aggressive only; without it the lines are marked, see docs/.WHITELISTING.md):
 #   aggr:pair        regex => signer   per-user apps: a program in this folder, validly signed by exactly this signer
 #   aggr:staging     regex  more updater staging folders (system drive only): NETWORK
@@ -138,3 +139,7 @@ aggr:pair	^\\USERS\\[^\\]+\\APPDATA\\LOCAL\\BRAVESOFTWARE\\ => Brave Software, I
 # updaters that unpack into SystemTemp or a versioned Updates folder and delete it afterwards (TIMELINE, NETWORK)
 aggr:staging	^\\WINDOWS\\SYSTEMTEMP\\GOOGLEUPDATER_[^\\]*_UNPACKER_BEGINUNZIPPING\d+_\d+\\	Google updater unpacking Chrome
 aggr:staging	^\\PROGRAM FILES\\COMMON FILES\\MICROSOFT SHARED\\CLICKTORUN\\UPDATES\\[\d.]+\\OFFICECLICKTORUN\.EXE$	Office Click-to-Run update
+
+# src/Modules/ClickFix.cs (Shares): Microsoft's own WebDAV shares, counted per user, never the WebDAV client cache
+webdav-host	^([a-z0-9-]+\.)*sharepoint\.com$	SharePoint and OneDrive for Business (\\tenant.sharepoint.com@SSL\DavWWWRoot\...)
+webdav-host	^d\.docs\.live\.net$	OneDrive personal over WebDAV

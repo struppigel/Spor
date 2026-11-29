@@ -251,7 +251,7 @@ namespace Spor.Modules
             return res;
         }
 
-        static bool Public(IPAddress a)
+        internal static bool Public(IPAddress a)
         {
             if (IPAddress.IsLoopback(a) || a.Equals(IPAddress.Any) || a.Equals(IPAddress.IPv6Any)) return false;
             if (a.IsIPv4MappedToIPv6) a = a.MapToIPv4();

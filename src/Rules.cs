@@ -90,12 +90,19 @@ namespace Spor
              new Regex(@"^\\WINDOWS\\(MICROSOFT\.NET\\FRAMEWORK(64|ARM64)?\\|WINSXS\\)|^\\PROGRAM FILES( \(X86\))?\\(MICROSOFT VISUAL STUDIO|MSBUILD)\\", O)),
             (new Regex(@"^(INSTALLUTIL|REGASM|REGSVCS|ADDINPROCESS(32)?|ASPNET_COMPILER)\.EXE$", O),
              new Regex(@"^\\WINDOWS\\(MICROSOFT\.NET\\FRAMEWORK(64|ARM64)?\\|WINSXS\\)", O)),
-            (new Regex(@"^(WSCRIPT|CSCRIPT|MSHTA)\.EXE$", O),
+            // finger.exe: ClickFix copies it to Temp under another name and pipes what it fetches into cmd (CrashFix: ct.exe)
+            (new Regex(@"^(WSCRIPT|CSCRIPT|MSHTA|FINGER)\.EXE$", O),
              new Regex(@"^\\WINDOWS\\(SYSTEM32|SYSWOW64|SYSARM32|WINSXS)\\", O)),
         };
 
-        /// <summary>True for a name LolbinCopy checks (MSBuild.exe, RegAsm.exe, wscript.exe, ...), in any case.</summary>
-        public static bool CopiedLolbin(string name) => LolbinHomes.Any(h => h.Name.IsMatch((name ?? "").Trim()));
+        /// <summary>
+        /// (pure) An original name without the ".mui" that Windows' own programs have in their version resource
+        /// ("finger.exe.mui", "MSHTA.EXE.MUI" -> "finger.exe", "MSHTA.EXE").
+        /// </summary>
+        public static string WithoutMui(string name) => Regex.Replace((name ?? "").Trim(), @"\.mui$", "", O);
+
+        /// <summary>True for a name LolbinCopy checks (MSBuild.exe, RegAsm.exe, wscript.exe, ...), in any case, also with ".mui".</summary>
+        public static bool CopiedLolbin(string name) => LolbinHomes.Any(h => h.Name.IsMatch(WithoutMui(name)));
 
         /// <summary>
         /// The Windows folders PavinLoader drops its project folders into: in a profile (also the SYSTEM account's), and ProgramData's
@@ -118,7 +125,7 @@ namespace Spor
             var m = DrivePath.Match(path ?? "");
             if (!m.Success) return null;
             var leaf = path.Substring(path.LastIndexOf('\\') + 1);
-            var name = CopiedLolbin(originalName) ? originalName.Trim() : CopiedLolbin(leaf) ? leaf : null;
+            var name = CopiedLolbin(originalName) ? WithoutMui(originalName) : CopiedLolbin(leaf) ? leaf : null;
             if (name == null) return null;
             var home = LolbinHomes.First(h => h.Name.IsMatch(name)).Home;
             bool sysDrive = m.Groups[1].Value.Equals(SystemDrive, System.StringComparison.OrdinalIgnoreCase);
@@ -273,12 +280,23 @@ namespace Spor
             return Regex.IsMatch(u, @"^[A-Z]:\\[^\\]+$");   // root of a drive
         }
 
+        // ClickFix without PowerShell (2026): finger.exe fetching a command from user@host (CrashFix), cmdkey storing a credential
+        // for a remote host (then regsvr32 / rundll32 from its share), and a Windows program copied out of System32 to run under
+        // another name (finger.exe as %temp%\ct.exe). Used by PsSus and by the ClickFix module's Run dialog check.
+        public const string FingerAt = @"\bfinger(\.exe)?""?\s+[^\s@]+@[^\s@]+";
+        public const string CmdkeyAdd = @"\bcmdkey(\.exe)?""?\s+/(add|generic)";
+        public const string CopyOut = @"\bcopy(\s+/[a-z])*\s+""?(%(windir|systemroot)%|[a-z]:\\windows)\\(system32|syswow64|sysnative)\\[\w.-]+\.exe""?\s+""?" +
+                                      @"(%(temp|tmp|appdata|localappdata|public|userprofile|programdata)%|[a-z]:\\(users|programdata)\\)";
+        // nslookup whose answer (a TXT or Name record from the attacker's DNS server) is run
+        const string NslookupRun = @"\bnslookup(\.exe)?""?\s.*\|\s*(cmd|iex|invoke-expression|powershell|pwsh)\b";
+
         /// <summary>
         /// PowerShell and command text that downloads or runs code, and common obfuscation (backticks in words, 'a'+'b', [char] codes,
-        /// reversed strings, gcm i*x, $pshome[4], any -EncodedCommand spelling, long Base64), Defender exclusions set by a command.
+        /// reversed strings, gcm i*x, $pshome[4], any -EncodedCommand spelling, long Base64), Defender exclusions set by a command,
+        /// and the ClickFix commands without PowerShell (finger user@host, cmdkey /add, a System32 program copied out, nslookup | cmd).
         /// The ClickFix module reads the PowerShell history with it; persistence (Run values, tasks, services) the arguments.
         /// </summary>
-        public static readonly Regex PsSus = new Regex(@"(?<![|(])\b(iex|irm|iwr)\b(?![|)])|invoke-(webrequest|restmethod)|invoke-expression(?!\s+(""[^""$`(]*""|'[^'$`(]*')\s*$)|\.download(string|file|data)\s*\(|frombase64string\s*\(|net\.webclient|start-bitstransfer\s|\bbitsadmin(\.exe)?\s+/|certutil(\.exe)?\s.*-urlcache|certutil(\.exe)?\s.*-addstore\s.*\broot\b|\bmshta(\.exe)?\s+\S|(add|set)-mppreference|(curl|wget)(\.exe)?\s.*https?://(?!(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?:[:/]|$))|(^|\s)[/\p{Pd}]e[a-z]{0,13}\s+['""]?[a-z0-9+/=]{20}|(^|\s)[/\p{Pd}]w[a-z]{0,10}\s+h[a-z]*\b|\w`\w[^`]*\w`\w|['""][^'""\s]{1,8}['""]\s*\+\s*['""][^'""\s]{1,8}['""]|(\[char\]\s*(0x)?[0-9a-f]+.*){3}|\[\s*-1\s*\.\.\s*-?\d|\b(gcm|get-command|gal|get-alias)\s+[^\s|;]*\*|\$(env:\w+|pshome|shellid)\s*\[\s*\d|\$verbosepreference\.tostring\(\)\s*\[|\$executioncontext\.invokecommand|\[scriptblock\]::create|[a-z0-9+/]{100,}", O);
+        public static readonly Regex PsSus = new Regex(FingerAt + "|" + CmdkeyAdd + "|" + CopyOut + "|" + NslookupRun + "|" + @"(?<![|(])\b(iex|irm|iwr)\b(?![|)])|invoke-(webrequest|restmethod)|invoke-expression(?!\s+(""[^""$`(]*""|'[^'$`(]*')\s*$)|\.download(string|file|data)\s*\(|frombase64string\s*\(|net\.webclient|start-bitstransfer\s|\bbitsadmin(\.exe)?\s+/|certutil(\.exe)?\s.*-urlcache|certutil(\.exe)?\s.*-addstore\s.*\broot\b|\bmshta(\.exe)?\s+\S|(add|set)-mppreference|(curl|wget)(\.exe)?\s.*https?://(?!(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?:[:/]|$))|(^|\s)[/\p{Pd}]e[a-z]{0,13}\s+['""]?[a-z0-9+/=]{20}|(^|\s)[/\p{Pd}]w[a-z]{0,10}\s+h[a-z]*\b|\w`\w[^`]*\w`\w|['""][^'""\s]{1,8}['""]\s*\+\s*['""][^'""\s]{1,8}['""]|(\[char\]\s*(0x)?[0-9a-f]+.*){3}|\[\s*-1\s*\.\.\s*-?\d|\b(gcm|get-command|gal|get-alias)\s+[^\s|;]*\*|\$(env:\w+|pshome|shellid)\s*\[\s*\d|\$verbosepreference\.tostring\(\)\s*\[|\$executioncontext\.invokecommand|\[scriptblock\]::create|[a-z0-9+/]{100,}", O);
 
         /// <summary>
         /// Arguments that make a trusted program untrusted: a file outside Windows/Program Files (or in Windows\Temp, Tasks, ...),
@@ -547,6 +565,7 @@ namespace Spor
             if (Disg.IsMatch(p)) f.Add("!in-folder-named-like-file");
             if (Lol.IsMatch(p) || (name != null && Lol.IsMatch("\\" + name))) f.Add("!lolbin");
             if (LogSyntax.IsMatch(p)) f.Add("!log-syntax-in-name");
+            if (WebDav.IsPayloadPath(p)) f.Add(WebDav.PayloadFlag);
             return f;
         }
 
@@ -667,6 +686,7 @@ namespace Spor
             "!invalid-signature = file changed after signing or with a revoked signature (a patched or infected signed file)",
             "!outside-driver-folders = driver loaded from outside System32\\drivers and the DriverStore",
             "!suspicious = command that downloads or runs code",
+            "!webdav-payload = program or script in the WebDAV client cache or run from a WebDAV share (ClickFix with net use, rundll32 or regsvr32)",
             "!kept-despite-warning = the browser warned, the user kept the file",
             "!defender-off = Defender protection turned off",
             "!defender-exclusion = Defender exclusion added or changed",
@@ -699,7 +719,7 @@ namespace Spor
             "!ads = alternate data stream (other than Zone.Identifier) on a file of a drive",
             "!root-program = hint: program, script or shortcut in the root of a drive (USB worms put their copy and shortcuts there; in SUMMARY only with a strong flag nearby)",
             "!explorer-hiding = Explorer settings tampered so hidden files cannot be shown (SHOWALL CheckedValue, NoFolderOptions)",
-            "!lolbin-copy = copy of MSBuild, InstallUtil, RegAsm, RegSvcs, AddInProcess, aspnet_compiler, wscript, cscript or mshta (by original name) outside its usual folders, and not validly signed in Windows / Program Files",
+            "!lolbin-copy = copy of MSBuild, InstallUtil, RegAsm, RegSvcs, AddInProcess, aspnet_compiler, wscript, cscript, mshta or finger (by original name) outside its usual folders, and not validly signed in Windows / Program Files",
             "!msi-script-action = cached Windows Installer package that installs into a LocalAppData folder and runs a script host, cmd, PowerShell or a script it installs as a custom action"
         };
     }
