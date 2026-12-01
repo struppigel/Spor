@@ -17,7 +17,7 @@ namespace Spor
         /// <summary>The module noise lists (scope "noise:&lt;module&gt;").</summary>
         public static readonly string[] NoiseModules = { "prefetch", "amcache", "exec", "files" };
         static readonly string[] RegexScopes = { "staging", "script-noise", "breadcrumb", "aggr:staging", "webdav-host" };
-        static readonly string[] NameScopes = { "skip-dir", "stale-task", "locked-task", "aggr:pair" };
+        static readonly string[] NameScopes = { "skip-dir", "stale-task", "locked-task", "script-task", "aggr:pair" };
 
         /// <summary>A parsed whitelist file: the values of each scope, in file order.</summary>
         internal sealed class Data
@@ -57,6 +57,8 @@ namespace Spor
                     new Regex(value, Util.RX);   // throws ArgumentException on a bad pattern
                 if (scope.Equals("stale-task", StringComparison.OrdinalIgnoreCase) && StaleTask(value).Program == null)
                     throw new FormatException($"whitelist line {no}: stale-task needs 'task => program'");
+                if (scope.Equals("script-task", StringComparison.OrdinalIgnoreCase) && StaleTask(value).Program == null)
+                    throw new FormatException($"whitelist line {no}: script-task needs 'task => script'");
                 if (scope.Equals("aggr:pair", StringComparison.OrdinalIgnoreCase))
                 {
                     var (rx, signer) = StaleTask(value);
@@ -114,6 +116,19 @@ namespace Spor
         public static HashSet<string> SkipDirs => skipDirs ?? (skipDirs = new HashSet<string>(D.Of("skip-dir"), Util.IC));
         /// <summary>Windows tasks only SYSTEM can read.</summary>
         public static HashSet<string> LockedTasks => lockedTasks ?? (lockedTasks = new HashSet<string>(D.Of("locked-task"), Util.IC));
+        static Dictionary<string, string> scriptTasks;
+        /// <summary>Windows tasks that run PowerShell with a script of Windows: task -> the script (with %windir%).</summary>
+        public static Dictionary<string, string> ScriptTasks
+        {
+            get
+            {
+                if (scriptTasks != null) return scriptTasks;
+                var r = new Dictionary<string, string>(Util.IC);
+                foreach (var v in D.Of("script-task")) { var (t, p) = StaleTask(v); r[t] = p; }
+                return scriptTasks = r;
+            }
+        }
+
         /// <summary>Windows tasks whose System32 program feature updates remove: task -> program.</summary>
         public static Dictionary<string, string> StaleTasks
         {

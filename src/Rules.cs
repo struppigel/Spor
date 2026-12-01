@@ -114,6 +114,9 @@ namespace Spor
 
         public const string LolbinCopyFlag = "!lolbin-copy";
 
+        /// <summary>A Mono runtime's library folder (lib\mono\4.5\, lib\mono\4.7.1-api\): Mono ships its own installutil.exe, regasm.exe.</summary>
+        static readonly Regex MonoLib = new Regex(@"\\LIB\\MONO\\[\d.]+(-API)?\\[^\\]+$", O);
+
         /// <summary>
         /// (pure) A copy of a LOLBin outside its usual folders (LolbinHomes), found by its original name (version resource) or else its
         /// file name: "copy of MSBuild.exe outside its usual folders; invalid signature; hidden; in a Windows cache folder", or null.
@@ -132,12 +135,75 @@ namespace Spor
             // its own folder: on the system drive, or validly signed on another one (Visual Studio installed on D:)
             if (home.IsMatch(m.Groups[2].Value) && (sysDrive || sig == "valid")) return null;
             if (sig == "valid" && InTrustedLocation(path)) return null;
+            // Mono's own builds of the .NET tools (Unity's MonoBleedingEdge\lib\mono\4.5\installutil.exe, version 0.0.0.0): not Windows' copy
+            if (MonoLib.IsMatch(path) && InTrustedLocation(path)) return null;
             var parts = new List<string> { "copy of " + name + " outside its usual folders" };
             if (!string.Equals(name, leaf, System.StringComparison.OrdinalIgnoreCase)) parts[0] += " (named " + leaf + ")";
             if (sig != null && sig != "valid") parts.Add(sig == "unsigned" || sig == "no access" ? sig : sig + " signature");
             if (hidden) parts.Add("hidden");
             if (WindowsCache.IsMatch(path)) parts.Add("in a Windows cache folder");
             return string.Join("; ", parts);
+        }
+
+        /// <summary>
+        /// Folders so broad that a Defender path exclusion of them covers most files of the PC: a drive, Windows, Program Files,
+        /// ProgramData, Users, a whole profile or its AppData, WindowsApps (path without the drive, with or without a trailing "\").
+        /// </summary>
+        static readonly Regex Broad = new Regex(
+            @"^\\?$|^\\(WINDOWS|PROGRAMDATA|USERS|PROGRAM FILES( \(X86\))?|PROGRAM FILES\\WINDOWSAPPS)\\?$|^\\USERS\\[^\\]+(\\APPDATA(\\(LOCAL|ROAMING|LOCALLOW))?)?\\?$", O);
+
+        /// <summary>
+        /// (pure) A Defender path exclusion so broad that marking every file under it (!in-defender-exclusion) would bury the findings
+        /// (C:\Users excluded: every game and updater of the PC). The exclusion line itself keeps !defender-exclusion.
+        /// </summary>
+        public static bool BroadExclusion(string path)
+        {
+            var m = Regex.Match((path ?? "").Trim().Trim('"'), @"^([A-Z]:)(\\.*)?$", O);
+            return m.Success && Broad.IsMatch(m.Groups[2].Value);
+        }
+
+        public const string MinerFlag = "!miner";
+
+        /// <summary>Command lines of a cryptominer: a mining pool address (stratum://), an algorithm with a pool, a donation level.</summary>
+        static readonly Regex MinerArgs = new Regex(
+            @"\bstratum(\+(tcp|ssl|tls))?://|(^|\s)--algo[\s=]\S+.*\s(--url|--pool|-o)[\s=]\S|(^|\s)--donate-level[\s=]\d", O);
+
+        /// <summary>Programs of well-known cryptominers (also excluded from Defender by name: Exclusions\Processes\wildrig-ng.exe).</summary>
+        static readonly Regex MinerName = new Regex(
+            @"(^|\\)(xmrig|wildrig(-ng)?|nbminer|lolminer|t-rex|gminer|nanominer|phoenixminer|srbminer(-multi)?|teamredminer|bzminer|onezerominer)\.exe$", O);
+
+        /// <summary>(pure) A cryptominer: a program of a well-known miner, or a command line with a mining pool (!miner).</summary>
+        public static bool Miner(string program, string commandLine) => MinerName.IsMatch((program ?? "").Trim().Trim('"')) || MinerArgs.IsMatch(commandLine ?? "");
+
+        public const string SystemNameFlag = "!system-name";
+
+        /// <summary>Windows' own processes that no other program ships under the same name (malware names its copy so: RuntimeBroker.exe).</summary>
+        static readonly HashSet<string> SystemNames = new HashSet<string>(System.StringComparer.OrdinalIgnoreCase)
+        {
+            "svchost.exe", "csrss.exe", "lsass.exe", "smss.exe", "wininit.exe", "winlogon.exe", "services.exe", "RuntimeBroker.exe",
+            "sihost.exe", "taskhostw.exe", "ShellHost.exe", "dllhost.exe", "ctfmon.exe", "fontdrvhost.exe", "dwm.exe", "spoolsv.exe",
+            "WmiPrvSE.exe", "audiodg.exe", "lsaiso.exe", "SearchIndexer.exe", "SearchHost.exe", "StartMenuExperienceHost.exe",
+            "ShellExperienceHost.exe", "TextInputHost.exe", "SgrmBroker.exe", "SecurityHealthService.exe", "explorer.exe", "userinit.exe",
+        };
+
+        /// <summary>Where Windows keeps those programs (also in Windows.old and an offline Windows on another drive).</summary>
+        static readonly Regex SystemNameHome = new Regex(@"\\WINDOWS\\(SYSTEM32|SYSWOW64|SYSARM32|WINSXS|SERVICING|SYSTEMAPPS)\\|\\WINDOWS\\EXPLORER\.EXE$", O);
+
+        /// <summary>True for a file name SystemName checks (svchost.exe, RuntimeBroker.exe, ...), in any case.</summary>
+        public static bool SystemNameCandidate(string leaf) => SystemNames.Contains(leaf ?? "");
+
+        /// <summary>
+        /// (pure) A program named like one of Windows' own processes outside Windows' folders, not validly signed: "named like Windows'
+        /// RuntimeBroker.exe outside its folders; unsigned", or null. sig = the signature status ("valid", "unsigned", ...; null when
+        /// unknown, e.g. the file is gone: still a finding, nothing else uses these names).
+        /// </summary>
+        public static string SystemName(string path, string sig)
+        {
+            if (!DrivePath.IsMatch(path ?? "")) return null;
+            var leaf = path.Substring(path.LastIndexOf('\\') + 1);
+            if (!SystemNameCandidate(leaf) || SystemNameHome.IsMatch(path) || sig == "valid") return null;
+            var d = "named like Windows' " + leaf + " outside its folders";
+            return sig == null ? d : d + "; " + (sig == "unsigned" || sig == "no access" ? sig : sig + " signature");
         }
 
         /// <summary>Path inside a folder named like a file, e.g. ab.exe\evil.dll or app.exe.local\x.dll.</summary>
@@ -326,12 +392,54 @@ namespace Spor
         public static bool ArgsRunCode(string args)
         {
             if (string.IsNullOrWhiteSpace(args)) return false;
-            if (PsSus.IsMatch(args) || Regex.IsMatch(args, @"\\\\[^\\\s]+\\|https?://|ftp://", RegexOptions.IgnoreCase)) return true;
+            if (PsSus.IsMatch(args)) return true;
+            if (OnlyDeletes(args)) return false;   // after PsSus: what downloads or runs code is never "only deletes"
+            if (Regex.IsMatch(args, @"\\\\[^\\\s]+\\|https?://|ftp://", RegexOptions.IgnoreCase)) return true;
             foreach (Match m in ArgPath.Matches(args))
                 if (!InTrustedLocation(m.Groups[1].Value)
                     && Regex.IsMatch(m.Groups[1].Value, @"\.(exe|dll|scr|cpl|com|pif|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|sct|py|pyw|jar|au3|a3x|ahk)$", RegexOptions.IgnoreCase))
                     return true;
             return false;
+        }
+
+        /// <summary>
+        /// cmd's arguments up to /c (or /k), and what comes after them (group 1). Only cmd's "/" switches: PowerShell's "-c" runs a
+        /// PowerShell command, where ";" separates statements. One line: a newline in the arguments is no cmd command line.
+        /// </summary>
+        static readonly Regex CmdC = new Regex(@"^[ \t]*(?:/[a-z](?::\S*)?[ \t]+)*/[ck][ \t]+([^\r\n]+)$", O);
+
+        /// <summary>
+        /// (pure) cmd arguments that only delete files or folders (or echo): "/q /c del /q "C:\...\OneDriveSetup.exe"", OneDrive's
+        /// RunOnce values. No pipe, redirect, call or other command: they run no code.
+        /// </summary>
+        public static bool OnlyDeletes(string args)
+        {
+            var m = CmdC.Match(args ?? "");
+            if (!m.Success || Regex.IsMatch(m.Groups[1].Value, @"[|<>^%!;`]|\$\(", O)) return false;
+            var rest = m.Groups[1].Value.Trim();
+            // cmd /c "del /q x & rd /s /q y": the quotes around the whole command line
+            if (rest.Length > 1 && rest[rest.Length - 1] == '"' && Regex.IsMatch(rest, @"^""(del|erase|rd|rmdir|echo)\b", O))
+                rest = rest.Substring(1, rest.Length - 2);
+            var cmds = Regex.Split(rest, @"\s*&&?\s*");
+            return cmds.All(x => Regex.IsMatch(x, @"^(del|erase|rd|rmdir)(\s+[/-][a-z])*\s+(""[^""]+""|[^\s""]+)(\s+(""[^""]+""|[^\s""/]+))*$|^echo(\s.*)?$", O));
+        }
+
+        /// <summary>
+        /// (pure) The one program cmd's arguments start and nothing else ("/c "C:\...\LSB.exe" -tag x"), or null: no pipe, redirect,
+        /// second command, variable or script. A launcher that wraps its updater in cmd /c is not running code, if that program is trusted.
+        /// </summary>
+        public static string CmdStarts(string args)
+        {
+            var m = CmdC.Match(args ?? "");
+            if (!m.Success) return null;
+            var rest = m.Groups[1].Value.Trim();
+            // cmd /c ""C:\x\a.exe" -arg": the quotes around the whole command line
+            if (rest.StartsWith("\"\"") && rest.EndsWith("\"")) rest = rest.Substring(1, rest.Length - 2);
+            var p = Regex.Match(rest, @"^""([a-z]:\\[^""]+\.exe)""(\s+(.*))?$|^([a-z]:\\[^\s""]+\.exe)(\s+(.*))?$", O);
+            if (!p.Success) return null;
+            var tail = p.Groups[1].Success ? p.Groups[3].Value : p.Groups[6].Value;
+            if (Regex.IsMatch(tail, @"[|<>&^%!`;]|\$\(|https?://|\\\\|[a-z]:\\", O) || PsSus.IsMatch(tail)) return null;
+            return p.Groups[1].Success ? p.Groups[1].Value : p.Groups[4].Value;
         }
 
         static readonly Regex BrowserOrNode = new Regex(@"\\(msedge|chrome|brave|opera|vivaldi|node)\.exe$", O);
@@ -644,7 +752,7 @@ namespace Spor
         public static readonly HashSet<string> Info = new HashSet<string>
         {
             "!remote-access", "!account-change", "!history-deleted", "!disk-image", "!upload", "!new-service", "!task-deleted", "!startup-item",
-            "!drop-group", "!reset-config", "!proxy", "!dev-mode", "!custom-root", "!settings-changed",
+            "!drop-group", "!reset-config", "!proxy", "!dev-mode", "!custom-root", "!settings-changed", "!task-leftover",
         };
 
         /// <summary>A flag list for one context finding.</summary>
@@ -669,6 +777,7 @@ namespace Spor
             "!upload = context: a program that is not validly signed sent 50 MB or more (SRUM)",
             "!new-service = context: a service or driver was installed (not one the whitelist hides)",
             "!task-deleted = context: a scheduled task was deleted",
+            "!task-leftover = context: a removed scheduled task left its name in the registry (TaskCache, no task file, no task data: it cannot run), outside \\Microsoft\\ or written in the time window; a trace of a past infection or its cleanup",
             "!startup-item = context: a file in a Startup folder that is no shortcut, program or script",
             "!drop-group = context: a folder created together with a flagged loader folder (same seconds or same file names)",
             "!reset-config = context: a reset or setup hook (C:\\Recovery\\OEM, Setup\\Scripts, unattend.xml) written in the time window that does nothing suspicious (a reset or reinstall writes them too)",
@@ -720,7 +829,12 @@ namespace Spor
             "!root-program = hint: program, script or shortcut in the root of a drive (USB worms put their copy and shortcuts there; in SUMMARY only with a strong flag nearby)",
             "!explorer-hiding = Explorer settings tampered so hidden files cannot be shown (SHOWALL CheckedValue, NoFolderOptions)",
             "!lolbin-copy = copy of MSBuild, InstallUtil, RegAsm, RegSvcs, AddInProcess, aspnet_compiler, wscript, cscript, mshta or finger (by original name) outside its usual folders, and not validly signed in Windows / Program Files",
-            "!msi-script-action = cached Windows Installer package that installs into a LocalAppData folder and runs a script host, cmd, PowerShell or a script it installs as a custom action"
+            "!msi-script-action = cached Windows Installer package that installs into a LocalAppData folder and runs a script host, cmd, PowerShell or a script it installs as a custom action",
+            "!ghost-task = scheduled task the Task Scheduler runs from the registry (TaskCache) without its task file, or with its security descriptor deleted so Task Scheduler and schtasks do not show it, that runs a program that is not trusted",
+            "!fake-windows-task = scheduled task under \\Microsoft\\ or with Microsoft as its author that runs a program without a valid signature",
+            "!system-name = program named like one of Windows' own processes (RuntimeBroker.exe, svchost.exe, ...) outside Windows' folders, without a valid signature",
+            "!miner = cryptominer: a command line with a mining pool (stratum://, --algo with --url/-o, --donate-level) or a well-known miner program (xmrig, wildrig, ...), running, persisted, excluded from Defender or caught by it",
+            "!fake-root = self-signed root certificate named like one of Windows' own (\"Microsoft Windows\") that is not one of them: made to sign malware so it looks like Windows"
         };
     }
 }

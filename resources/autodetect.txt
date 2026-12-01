@@ -116,6 +116,10 @@ path	*\windows\copilot\manager\aimanager\	Coinminer	nssm service in a fake Copil
 path	*\system32\wsvcz\	Coinminer	XMRig in a fake System32 folder	C:\Windows\System32\wsvcz\u718079.exe	14894,15268,28337
 path	/\\System32\\u\d{6}\.(dll|exe)$/ key=\system32\u	Coinminer	u+6 digits DLL service	C:\Windows\System32\u135682.dll	14884,14885,15266,15267,15313,28334,28335,28336
 service	/^u\d{6}$/	Coinminer	service u+6 digits	u135682	14885,15266
+path	*\appdata\local\microsoft\windows\contentdelivery\shellhost.exe	Coinminer	fake ShellHost (started by the Python miner)	C:\Users\anna\AppData\Local\Microsoft\Windows\ContentDelivery\ShellHost.exe	0
+path	*\appdata\local\microsoft\windows\systemcache\diagnostics\performancetraces\	Coinminer	miner folder (WinShellHost32.exe)	C:\Users\anna\AppData\Local\Microsoft\Windows\SystemCache\Diagnostics\PerformanceTraces\WinShellHost32.exe	0
+path	*\appdata\local\microsoft\windows\ntprofileindex\	Coinminer	Python miner folder	C:\Users\anna\AppData\Local\Microsoft\Windows\NtProfileIndex\python.exe	0
+task	/^\\(StateRepositoryBroker|RuntimeBroker)$/	Coinminer	task named like a Windows process (runs the miner every minute)	\StateRepositoryBroker	0
 
 # Proxyware
 path	*\diagnosticsnet\	Proxyware	proxyware / browser injector folder (DiagnosticsNET)	C:\ProgramData\DiagnosticsNET\x.exe	82,19117,19119
@@ -185,6 +189,8 @@ path	/\\AppData\\Roaming\\Microsoft\\(SecurityHealth|CLR_v4\.0|CLR_v4|RasManagem
 path	/\\Google\\Update\\(Install\\)?(?-i:[a-z0-9]{8})\\(googleupdatepolicy|GoogleUpdateScheduler|ChromeUpdateTask)\.exe$/ key=\google\update\	Fake Google Update	Google Update program in a random 8-letter folder	C:\Program Files (x86)\Google\Update\Install\tfikz584\GoogleUpdateScheduler.exe	26644,26939,26945
 service	/^(ChromeUpdTask|GUpdateTask)(?-i:[a-z0-9]{8})$/	Fake Google Update	service + random 8 letters	GUpdateTasktfikz584	26644,26945
 path	/^[a-z]:\\ProgramData\\Google\\Chrome\\(updater\.exe|faultrep\.dll)$/ key=\programdata\google\chrome\	Fake Google Update	side-loading pair in ProgramData	C:\ProgramData\Google\Chrome\updater.exe	14388,14390,14391
+path	/\\Google\\Update\\[\d.]+\\(ChromeUpdateCore\.dll|chrmclient\.dll|chrome_installer_service\.exe|GoogleStabilityHandler\.exe)$/ key=\google\update\	Fake Google Update	file Google Update does not have, in a version folder (AcrStealer)	C:\ProgramData\Google\Update\142.0.7444.61\ChromeUpdateCore.dll	0
+run	=GoogleUpdatePolicy	Fake Google Update	Run value Google Update does not use (AcrStealer)	GoogleUpdatePolicy	0
 
 # Chrome extension side-loader (ManageEngine report)
 cmd	*--load-extension=c:\programdata\direct\swapper	Extension side-loader	browser shortcut loads an extension	"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --load-extension=C:\ProgramData\Direct\swapper	10038,10039,10040,10041,10042,10063

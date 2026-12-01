@@ -56,6 +56,24 @@ namespace Spor
             return (dev, list);
         }
 
+        /// <summary>
+        /// (pure) An NW.js app (an RPG Maker game, ...) rather than an extension: NW.js records the app folder it runs as an extension
+        /// "loaded from the command line" in its own Chromium profile; the folder has the app's package.json and no manifest.json.
+        /// </summary>
+        public static bool NwApp(string location, bool hasPackageJson, bool hasManifest) =>
+            location == "loaded from the command line" && hasPackageJson && !hasManifest;
+
+        /// <summary>NwApp for a folder on disk (false when it is gone: then nothing says it is an app).</summary>
+        public static bool NwApp(Ext x)
+        {
+            try
+            {
+                return Directory.Exists(x.Path) && NwApp(x.Location, File.Exists(System.IO.Path.Combine(x.Path, "package.json")),
+                                                         File.Exists(System.IO.Path.Combine(x.Path, "manifest.json")));
+            }
+            catch { return false; }
+        }
+
         /// <summary>An unpacked extension's name from its manifest.json ("" when unknown or a __MSG_ placeholder).</summary>
         public static string ManifestName(string folder)
         {

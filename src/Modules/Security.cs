@@ -69,6 +69,20 @@ namespace Spor.Modules
         /// self-signed "CN=Microsoft ..." root someone added is still reported.</summary>
         internal static bool WindowsOwnRoot(string subject, DateTime notBefore) => WindowsRoot.IsMatch(subject ?? "") && notBefore.Year < 2020;
 
+        public const string FakeRootFlag = "!fake-root";
+
+        /// <summary>
+        /// (pure) The flag of a self-signed root that is not Windows' own: !fake-root when it uses a name of Windows' own roots
+        /// ("CN=Microsoft Windows": made to sign malware so it looks like Windows), whenever it was added; else !root-cert when added in
+        /// the time window, the context flag !custom-root when older.
+        /// </summary>
+        internal static string RootFlag(string subject, bool inWindow) =>
+            WindowsRootName.IsMatch(subject ?? "") ? FakeRootFlag : inWindow ? RootCertFlag : CustomRootFlag;
+
+        /// <summary>A CN or O that is exactly one of the names of Windows' own roots (not "O=Microsoft Partner", a developer's root).</summary>
+        static readonly Regex WindowsRootName = new Regex(
+            @"(^|,\s*)(CN|O)=Microsoft (Windows|Corporation|Root Authority|Root Certificate Authority( \d{4})?|Time-Stamp PCA|Code Signing PCA)\s*(,|$)", Util.RX);
+
         /// <summary>Roots Windows itself has in its Root store (not from the AuthRoot program): never custom.</summary>
         static readonly Regex WindowsRoot = new Regex(@"Microsoft|Thawte Timestamping|Symantec Enterprise Mobile Root|VeriSign Time Stamping|NO LIABILITY ACCEPTED", Util.RX);
 
@@ -111,7 +125,7 @@ namespace Spor.Modules
                                 // Windows' own roots by name only when old: a new self-signed "CN=Microsoft ..." root is someone's
                                 if (x.Subject != x.Issuer || WindowsOwnRoot(x.Subject, x.NotBefore)) continue;
                                 var when = Native.LastWrite(ck);
-                                var fl = new List<string> { when.HasValue && when >= c.Since ? RootCertFlag : CustomRootFlag };
+                                var fl = new List<string> { RootFlag(x.Subject, when.HasValue && when >= c.Since) };
                                 var details = $"thumbprint {thumb}; valid {x.NotBefore:yyyy-MM-dd} to {x.NotAfter:yyyy-MM-dd}";
                                 t.Add(Log.T(when), name, Rules.FlagCol(fl), Rules.Fix(x.Subject), details);
                                 c.Find(when, $"root certificate ({name}): {Rules.Fix(x.Subject)}", details, fl);
@@ -220,7 +234,12 @@ namespace Spor.Modules
                 else if (Rules.DrivePath.IsMatch(x) || x.StartsWith(@"\\", StringComparison.Ordinal)) res.Add(("file", x));
                 else res.Add(("resource", x));
             }
-            return res.Distinct().ToList();
+            // Defender cuts long command lines in some records: a cut copy of a command line listed whole is left out (not an
+            // archive, "a.zip" is not a cut "a.zip->x.exe")
+            var d = res.Distinct().ToList();
+            bool Cut((string Key, string Value) x) => x.Key == "resource" && x.Value.StartsWith("CmdLine:", StringComparison.OrdinalIgnoreCase)
+                && d.Any(y => y.Item1 == "resource" && y.Item2.Length > x.Value.Length && y.Item2.StartsWith(x.Value, StringComparison.Ordinal));
+            return d.Where(x => !Cut(x)).ToList();
         }
 
         /// <summary>
@@ -233,6 +252,13 @@ namespace Spor.Modules
             if (Regex.IsMatch(nv, @"\\EcsConfigs\\|\\Features\\Controls\\", Util.RX)) return false;
             if (Regex.IsMatch(nv, @"\\TamperProtection\s*=\s*0x0*[04]\s*$", Util.RX)) return true;
             return Regex.IsMatch(nv, @"\\(DisableRealtimeMonitoring|DisableBehaviorMonitoring|DisableIOAVProtection|DisableOnAccessProtection|DisableScriptScanning|DisableAntiSpyware|DisableAntiVirus|DisableBlockAtFirstSeen|DisableArchiveScanning)\s*=\s*0x[1-9]", Util.RX);
+        }
+
+        /// <summary>(pure) The program of a 5007 "New value" that adds a process exclusion ("...\Exclusions\Processes\x.exe = 0x0"), or null.</summary>
+        internal static string ExcludedProcess(string newValue)
+        {
+            var m = Regex.Match(newValue ?? "", @"\\Exclusions\\Processes\\(.+?)\s*=\s*\S*\s*$", Util.RX);
+            return m.Success ? m.Groups[1].Value : null;
         }
 
         public const string DetectedFlag = "!defender-detected";
@@ -313,6 +339,8 @@ namespace Spor.Modules
                             if (!string.IsNullOrEmpty(proc) && proc != "Unknown" && !more.Any(x => x.Key == "process" && SameProcess(x.Value, proc))) rest.Add("process " + proc);
                             text = $"Defender {what}: {name}" + (rest.Count > 0 ? " => " + string.Join("; ", rest) : "");
                             if (e.Id == 1118 || e.Id == 1119 || e.Id == 1008) fl.Add("!not-removed");
+                            // a miner's command line Defender caught (CmdLine:_...WinShellHost32.exe --algo ... --url stratum://...)
+                            if (items.Any(x => x.Key == "resource" && Rules.Miner(null, x.Value))) fl.Add(Rules.MinerFlag);
                             HashNamed(path);
                             break;
                         }
@@ -331,6 +359,7 @@ namespace Spor.Modules
                             {
                                 fl.Add("!defender-exclusion");
                                 text = nv.Length > 0 ? "Defender exclusion added or changed: " + nv : "Defender exclusion removed: " + ov;
+                                if (nv.Length > 0 && Rules.Miner(ExcludedProcess(nv), null)) fl.Add(Rules.MinerFlag);   // Processes\wildrig-ng.exe
                             }
                             else if (DefenderOff(nv))
                             {
@@ -432,6 +461,7 @@ namespace Spor.Modules
         {
             c.Out.Sub("Defender exclusions (current)", "kind: Paths, Processes, ... ; (policy) = set through Group Policy / the Policies key, where malware also writes them");
             bool denied = false;
+            broadExclusions = 0;
             var xt = new Table("@time", "[kind", "<flags", "*exclusion");
             var flag = new List<string> { "!defender-exclusion" };
             foreach (var (root, policy) in new[] { (@"SOFTWARE\Microsoft\Windows Defender\Exclusions\", false), (@"SOFTWARE\Policies\Microsoft\Windows Defender\Exclusions\", true) })
@@ -448,11 +478,18 @@ namespace Spor.Modules
                         var shown = kind + (policy ? " (policy)" : "");
                         foreach (var n in names)
                         {
-                            xt.Add(Log.T(t), shown, Rules.FlagCol(flag), Rules.Fix(n));
-                            if (t < c.Since) c.Find(t, $"Defender exclusion ({shown}): {Rules.Fix(n)}", null, flag);   // time = key changed; newer changes: timeline DEF line
+                            var xfl = kind == "Processes" && Rules.Miner(n, null) ? flag.Concat(new[] { Rules.MinerFlag }).ToList() : flag;   // wildrig-ng.exe
+                            xt.Add(Log.T(t), shown, Rules.FlagCol(xfl), Rules.Fix(n));
+                            if (t < c.Since) c.Find(t, $"Defender exclusion ({shown}): {Rules.Fix(n)}", null, xfl);   // time = key changed; newer changes: timeline DEF line
                             // the files in an excluded folder, an excluded program: Defender does not look at them
                             var x = Environment.ExpandEnvironmentVariables(n.Trim().Trim('"'));
-                            if (kind == "Paths" && Rules.DrivePath.IsMatch(x)) c.MarkFolder(x, InExclusionFlag, unsigned: true);
+                            // a broad one (C:\Users, a drive) is the finding itself: its files are every game and updater of the PC
+                            if (kind == "Paths" && Rules.DrivePath.IsMatch(x) && !Rules.BroadExclusion(x))
+                            {
+                                c.MarkFolder(x, InExclusionFlag, unsigned: true);
+                                if (File.Exists(x)) c.MarkPath(x, InExclusionFlag);   // a program excluded by its path (Paths\C:\...\python.exe)
+                            }
+                            else if (kind == "Paths" && Rules.BroadExclusion(x)) broadExclusions++;
                             else if (kind == "Processes" && Rules.DrivePath.IsMatch(x)) c.MarkPath(x, InExclusionFlag);
                         }
                         c.Event(t, "DEF", null, text: $"Defender {kind.ToLowerInvariant()} exclusions{(policy ? " (policy)" : "")} changed (now {names.Length}: {Util.Clip(string.Join(", ", names), 100)})", flags: flag);
@@ -462,7 +499,11 @@ namespace Spor.Modules
                 catch (System.Security.SecurityException) { denied = true; }
             }
             xt.WriteTo(c.Out, denied ? "the exclusion list is hidden from administrators on this Windows version (see the 5007 events above)" : null);
+            if (broadExclusions > 0)
+                c.Out.Comment($"{Util.Plural(broadExclusions, "path exclusion covers", "path exclusions cover")} a drive, Users, a profile, Windows, Program Files or ProgramData: their files do not get {InExclusionFlag}.");
         }
+
+        int broadExclusions;
 
         void Cleared()
         {

@@ -32,6 +32,24 @@ namespace Spor.Modules
         internal static readonly Regex Sus = new Regex(Rules.FingerAt + "|" + Rules.CmdkeyAdd + "|" + Rules.CopyOut + "|" + ShareOut + "|" +
             @"\bnslookup(\.exe)?""?\s|powershell|pwsh|mshta|curl|wget|bitsadmin|certutil|msiexec|rundll32|regsvr32|wscript|cscript|conhost|forfiles|cmd(\.exe)?[""' ]+/[ck]|\b(iwr|irm|iex)\b|invoke-(webrequest|restmethod|expression)|downloadstring|downloadfile|frombase64|\s-e(nc|ncodedcommand)?\s+[a-z0-9+/=]{20}|https?://(?!(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?:[:/]|$))|\\\\[^\\\s]+@(ssl|\d+)|davwwwroot|\\\\(?!(10|127)\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)\d{1,3}(\.\d{1,3}){3}\\|captcha|verif|robot|human|ray id|cloudflare|(\w\^){3,}", Util.RX);
 
+        // a Windows tool typed alone opens it and runs nothing ("powershell" in Win+R or the address bar); a ClickFix paste always has more.
+        // With a folder only Windows' own (a powershell.exe typed from AppData is a planted program)
+        static readonly Regex BareTool = new Regex(
+            @"^\s*""?([a-z]:\\windows\\(system32|syswow64)\\(windowspowershell\\v1\.0\\)?|[a-z]:\\program files\\powershell\\\d+\\)?" +
+            @"(powershell(_ise)?|pwsh|cmd|mshta|msiexec|certutil|wscript|cscript|regsvr32|rundll32|bitsadmin|conhost|forfiles|curl|wget)(\.exe)?""?\s*$", Util.RX);
+
+        /// <summary>(pure) A Run dialog or address bar entry that downloads or runs code (Sus), but not a Windows tool typed alone.</summary>
+        internal static bool Typed(string v) => Sus.IsMatch(v ?? "") && !BareTool.IsMatch(v ?? "");
+
+        // curl / iwr that only fetch a page to look at it: switches and one URL, nothing saved, piped or run (not wget: wget.exe saves).
+        // A switch: a long one that does not save (--output, --remote-name ...), or a single-dash one without "o" (curl -sLO, -o, -OutFile)
+        const string NoSave = @"\s+(--(?!(output|output-dir|remote-name|remote-name-all|remote-header-name)\b)[a-z][a-z-]*|-(?![a-z]*o)[a-z]+)";
+        static readonly Regex FetchOnly = new Regex(
+            @"^\s*(curl|iwr|invoke-webrequest)(\.exe)?(" + NoSave + @")*\s+['""]?https?://[^\s'""|;&>]+['""]?(" + NoSave + @")*\s*$", Util.RX);
+
+        /// <summary>(pure) A PowerShell history line that downloads or runs code (Rules.PsSus), not one that only fetches a page.</summary>
+        internal static bool HistorySuspicious(string line) => PsSus.IsMatch(line ?? "") && !FetchOnly.IsMatch(line ?? "");
+
         // PowerShell history: commands that download or run code, and common obfuscation (backticks in words, 'a'+'b', [char] codes,
         // reversed strings, gcm i*x, $pshome[4], any -EncodedCommand spelling, long Base64)
         static Regex PsSus => Rules.PsSus;
@@ -60,7 +78,7 @@ namespace Spor.Modules
                             var v = Convert.ToString(k.GetValue(ch.ToString())) ?? "";
                             if (v.Length == 0) continue;
                             v = Regex.Replace(v, @"\\1$", ""); n++;
-                            bool sus = Sus.IsMatch(v);
+                            bool sus = Typed(v);
                             c.Observe("cmd", v, n == 1 ? t : null, "Run dialog " + c.U(h.User) + v);
                             rt.Add(n == 1 ? Log.T(t) : "-", h.User, n.ToString(), sus ? "!suspicious" : "-", v);
                             if (n == 1) c.Event(t, "RUN", null, text: c.U(h.User) + "Run dialog: " + v, flags: sus ? new List<string> { "!suspicious" } : null);
@@ -90,7 +108,7 @@ namespace Spor.Modules
                         foreach (var n in all)
                         {
                             var v = Convert.ToString(k.GetValue(n)) ?? "";
-                            bool s = Sus.IsMatch(v) || Shape.IsMatch(v);
+                            bool s = Typed(v) || Shape.IsMatch(v);
                             if (s) { bad++; c.Find(n == "url1" ? t : null, "Explorer address bar " + c.U(h.User) + v, null, new List<string> { "!suspicious" }); }
                             if (s || !Rules.Whitelist) at.Add(n == "url1" ? Log.T(t) : "-", h.User, n, s ? "!suspicious" : "-", v);
                         }
@@ -119,7 +137,7 @@ namespace Spor.Modules
                     try
                     {
                         var lines = Util.AllLines(f); any = true;
-                        var hits = Enumerable.Range(0, lines.Count).Where(i => PsSus.IsMatch(lines[i])).ToList();
+                        var hits = Enumerable.Range(0, lines.Count).Where(i => HistorySuspicious(lines[i])).ToList();
                         var t = File.GetLastWriteTimeUtc(f);
                         var same = SameLines(lines);
                         // one Autodetect value per distinct command; read-only checks (a helper looking for a family's files) are no
@@ -158,7 +176,7 @@ namespace Spor.Modules
                         shown.Clear();
                         for (int i = Math.Max(0, lines.Count - tail); i < lines.Count; i++)
                             if (lines[i].Trim().Length == 0 || shown.Add(lines[i].Trim()))
-                                Row(i, "last", PsSus.IsMatch(lines[i]) ? "!suspicious" : "-", lines[i].TrimEnd());
+                                Row(i, "last", HistorySuspicious(lines[i]) ? "!suspicious" : "-", lines[i].TrimEnd());
                         ht.WriteTo(c.Out);
                         if (checks.Count > 0) c.Out.Comment(CheckHint(checks.Select(x => (x.Line + 1, x.Families)).ToList()));
                     }

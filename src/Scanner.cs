@@ -274,7 +274,7 @@ namespace Spor
             foreach (var e in err) log.W("Error:     " + e);
         }
 
-        class Row { public DateTime T; public string Src, Status, Obj, Details, Aggr; public List<string> Flags, Files; public List<string> Paths = new List<string>(); public List<(string Key, string Value)> More; }
+        internal class Row { public DateTime T; public string Src, Status, Obj, Details, Aggr; public List<string> Flags, Files; public List<string> Paths = new List<string>(); public List<(string Key, string Value)> More; }
 
         /// <summary>Path with version numbers, dated / numbered / GUID folder names replaced by #, for grouping.</summary>
         static readonly Regex ShapeGuid = new Regex(@"\{?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}?", Util.RX);
@@ -312,6 +312,25 @@ namespace Spor
             if (s.All(x => x == "AM")) return "Amcache write";
             if (s.All(x => x == "SC" || x == "AM")) return "file modified or Amcache write";
             return null;
+        }
+
+        /// <summary>
+        /// (pure) The lines of one file that stay when it has more than two: the first, the last, and a flagged one whose flags and
+        /// family no line kept so far has. A repeat with the same flags (a vulnerable driver a tool installs every day) is one of the
+        /// "+N more times" of the last line.
+        /// </summary>
+        internal static List<List<TEvent>> Kept(List<List<TEvent>> cl)
+        {
+            if (cl.Count <= 2) return cl;
+            string Key(List<TEvent> x) => string.Join(" ", x.Where(e => e.Flags != null).SelectMany(e => e.Flags)
+                                                            .Concat(x.Where(e => e.Path != null).SelectMany(e => Rules.Flags(e.Path)))
+                                                            .Concat(x.Where(e => e.Known != null).Select(e => e.Known))
+                                                            .Distinct().OrderBy(f => f, StringComparer.Ordinal));
+            var seen = new HashSet<string> { Key(cl[0]), Key(cl[cl.Count - 1]) };
+            var keep = new List<List<TEvent>>();
+            for (int i = 0; i < cl.Count; i++)
+                if (i == 0 || i == cl.Count - 1 || (cl[i].Any(StrongEvent) && seen.Add(Key(cl[i])))) keep.Add(cl[i]);
+            return keep;
         }
 
         /// <summary>A strong flag on the event or in its file name. Not !known-malware: Autodetect puts it on every event of a file.</summary>
@@ -486,14 +505,13 @@ namespace Spor
             {
                 // same file within 2 minutes = one line (one program start, seen by several sources)
                 var cl = Lines(g);
-                bool Strong(List<TEvent> x) => x.Any(StrongEvent);
                 var paths = g.Select(e => e.Path).Distinct(Util.IC).ToList();
                 // the same file again and again (python.exe, an updater): keep the first and the last time in the window,
-                // and every flagged one; the last line says how many are left out
+                // and a flagged one with flags not kept yet (Kept); the last line says how many are left out
                 int dropped = 0;
                 if (cl.Count > 2)
                 {
-                    var keep = cl.Where((x, i) => i == 0 || i == cl.Count - 1 || Strong(x)).ToList();
+                    var keep = Kept(cl);
                     dropped = cl.Count - keep.Count;
                     cl = keep;
                 }
@@ -510,6 +528,7 @@ namespace Spor
                     var ex = MergeDetails(x.Select(e => (e.Pid, e.Extra)));
                     ex.InsertRange(0, x.Where(e => e.Known != null).Select(e => e.Known).Distinct());   // the family first
                     if (c.LolbinCopy(path) is string copy) ex.Add(copy);
+                    if (c.SystemName(path) is string sysName) ex.Add(sysName);
                     if (TimeMeaning(x.Select(e => e.Src)) is string tm) ex.Add(tm);   // last, so the other details keep their place
                     bool last = x == cl[cl.Count - 1];
                     if (dropped > 0 && last)
@@ -624,6 +643,123 @@ namespace Spor
             foreach (var i in Bursts(keys)) rows[i].Aggr = "new validly signed files of an app update (5+ in one app folder within 10 minutes, one signer)";
         }
 
+        internal static readonly TimeSpan FoldSpan = TimeSpan.FromMinutes(2);
+
+        /// <summary>
+        /// (pure) SUMMARY lines of files in one folder that say the same (source, status, details, flags) within FoldSpan of the first:
+        /// one line, the first, with "+N more files like it in this folder (see the timeline)". A dropper's folder of eight DLLs with
+        /// !motw-removed is one line, not eight. Lines with sub-lines or several paths stay as they are. New rows: the timeline's stay.
+        /// </summary>
+        internal static List<Row> FoldFolders(List<Row> rows, Func<Row, string> flags)
+        {
+            var res = new List<Row>();
+            var groups = new List<(int At, int More, DateTime First)>();
+            var open = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);   // key -> its newest group
+            foreach (var r in rows)
+            {
+                bool foldable = Rules.DrivePath.IsMatch(r.Obj ?? "") && r.Paths.Count == 0 && (r.More == null || r.More.Count == 0) && r.Aggr == null;
+                var key = foldable ? string.Join("\n", Util.Folder(r.Obj), r.Src, r.Status, r.Details, flags(r)) : null;
+                if (key != null && open.TryGetValue(key, out var gi) && r.T - groups[gi].First <= FoldSpan)
+                {
+                    groups[gi] = (groups[gi].At, groups[gi].More + 1, groups[gi].First);
+                    continue;
+                }
+                res.Add(r);
+                if (key != null) { groups.Add((res.Count - 1, 0, r.T)); open[key] = groups.Count - 1; }
+            }
+            foreach (var o in groups.Where(o => o.More > 0))
+            {
+                var r = res[o.At];
+                var more = $"+{o.More} more {(o.More == 1 ? "file" : "files")} like it in this folder (see the timeline)";
+                res[o.At] = new Row { T = r.T, Src = r.Src, Status = r.Status, Obj = r.Obj, Aggr = r.Aggr, Flags = r.Flags, Files = r.Files, Paths = r.Paths, More = r.More,
+                                      Details = string.IsNullOrEmpty(r.Details) ? more : r.Details + "; " + more };
+            }
+            return res;
+        }
+
+        const string InstallText = "service installed: ";
+        internal static readonly TimeSpan InstallBurst = TimeSpan.FromMinutes(10);
+
+        /// <summary>
+        /// (pure) SUMMARY lines of services installed within InstallBurst of the first, with nothing but the context flag !new-service (a
+        /// security product installs a dozen drivers): one line, the first, with "+N more services installed within 10 minutes (see
+        /// PERSISTENCE): a, b, c, ...". A line with any other flag stays on its own.
+        /// </summary>
+        internal static List<(DateTime? T, string[] Fields, List<(string Key, string Value)> More)> FoldInstalls(
+            List<(DateTime? T, string[] Fields, List<(string Key, string Value)> More)> findings)
+        {
+            bool Plain((DateTime? T, string[] Fields, List<(string Key, string Value)> More) f) =>
+                f.T.HasValue && (f.Fields[2] ?? "").StartsWith(InstallText, StringComparison.Ordinal) && f.Fields[5] == "!new-service";
+            var res = new List<(DateTime? T, string[] Fields, List<(string Key, string Value)> More)>();
+            (int At, DateTime First, List<string> Names) open = (-1, DateTime.MinValue, null);
+            var groups = new List<(int At, List<string> Names)>();
+            foreach (var f in findings.Select((f, i) => (f, i)).OrderBy(x => Plain(x.f) ? 0 : 1).ThenBy(x => x.f.T ?? DateTime.MaxValue).ThenBy(x => x.i).Select(x => x.f))
+            {
+                if (Plain(f) && open.Names != null && f.T.Value - open.First <= InstallBurst)
+                {
+                    var name = f.Fields[2].Substring(InstallText.Length);
+                    int colon = name.IndexOf(": ", StringComparison.Ordinal);
+                    open.Names.Add(colon > 0 ? name.Substring(0, colon) : name);
+                    continue;
+                }
+                res.Add(f);
+                if (Plain(f)) { open = (res.Count - 1, f.T.Value, new List<string>()); groups.Add((open.At, open.Names)); }
+                else open = (-1, DateTime.MinValue, null);
+            }
+            foreach (var g in groups.Where(g => g.Names.Count > 0))
+            {
+                var f = res[g.At];
+                var fields = (string[])f.Fields.Clone();
+                var names = string.Join(", ", g.Names.Take(3)) + (g.Names.Count > 3 ? ", ..." : "");
+                fields[2] += (fields[2].Contains(" => ") ? "; " : " => ") +
+                             $"+{g.Names.Count} more {(g.Names.Count == 1 ? "service" : "services")} installed within {InstallBurst.TotalMinutes:0} minutes (see PERSISTENCE): {names}";
+                res[g.At] = (f.T, fields, f.More);
+            }
+            return res;
+        }
+
+        const string SideloadText = "DLL side-loading: ";
+
+        /// <summary>
+        /// (pure) SUMMARY side-loading findings of several programs that load the same DLLs (one version.dll in Downloads next to ten
+        /// signed installers): one line, the first program's, with "+N more programs side-load it: a.exe, b.exe, ..." (at most 3 named).
+        /// Fields: time, module, text, status, details, flags; More: the dll: sub-lines that say which DLLs.
+        /// </summary>
+        internal static List<(DateTime? T, string[] Fields, List<(string Key, string Value)> More)> FoldSideloads(
+            List<(DateTime? T, string[] Fields, List<(string Key, string Value)> More)> findings)
+        {
+            string Key((DateTime? T, string[] Fields, List<(string Key, string Value)> More) f) =>
+                (f.Fields[2] ?? "").StartsWith(SideloadText, StringComparison.Ordinal) && f.More != null && f.More.Any(m => m.Key == "dll")
+                    ? f.Fields[1] + "\n" + string.Join("\n", f.More.Where(m => m.Key == "dll").Select(m => m.Value).OrderBy(v => v, StringComparer.OrdinalIgnoreCase))
+                    : null;
+            var res = new List<(DateTime? T, string[] Fields, List<(string Key, string Value)> More)>();
+            var first = new Dictionary<string, (int At, List<string> Hosts)>(StringComparer.OrdinalIgnoreCase);
+            foreach (var f in findings)
+            {
+                var k = Key(f);
+                if (k != null && first.TryGetValue(k, out var g))
+                {
+                    // the program: "DLL side-loading: C:\x\a.exe (signed by X) => side-loads ..." -> a.exe
+                    var host = f.Fields[2].Substring(SideloadText.Length);
+                    var ends = new[] { " (signed by ", " [", " => " }.Select(s => host.IndexOf(s, StringComparison.Ordinal)).Where(i => i > 0).ToList();
+                    host = ends.Count > 0 ? host.Substring(0, ends.Min()) : host;
+                    g.Hosts.Add(Util.Leaf(host));
+                    continue;
+                }
+                res.Add(f);
+                if (k != null) first[k] = (res.Count - 1, new List<string>());
+            }
+            foreach (var g in first.Values.Where(g => g.Hosts.Count > 0))
+            {
+                var f = res[g.At];
+                var fields = (string[])f.Fields.Clone();
+                var names = string.Join(", ", g.Hosts.Distinct(StringComparer.OrdinalIgnoreCase).Take(3)) + (g.Hosts.Count > 3 ? ", ..." : "");
+                fields[2] += $"; +{g.Hosts.Count} more {(g.Hosts.Count == 1 ? "program side-loads" : "programs side-load")} it: {names}";
+                res[g.At] = (f.T, fields, f.More);
+            }
+            return res;
+        }
+
         static void Summary(Ctx c, Log log, List<Row> rows)
         {
             log.W();
@@ -639,7 +775,7 @@ namespace Spor
                 bool hints = strong.Count > 0 || (Rules.DrivePath.IsMatch(r.Obj ?? "") && strongFolders.Contains(Util.Folder(r.Obj)));
                 return hints ? strong.Concat(Rules.HintsOf(r.Flags)).ToList() : strong;
             }
-            var flagged = rows.Where(r => Shown(r).Count > 0).ToList();
+            var flagged = FoldFolders(rows.Where(r => Shown(r).Count > 0).ToList(), r => string.Join(" ", Shown(r)));
             var lolbins = rows.Where(r => r.Flags.Contains("!lolbin") && Rules.DrivePath.IsMatch(r.Obj ?? "")).Select(r => Util.Leaf(r.Obj)).Distinct(Util.IC).ToList();
             var t = new Table("@time", "[from", "*item", "!status", "=details", "<flags");
             // sorted by time, oldest first; findings without a time (signatures, Run dialog, ...) at the end, in module order
@@ -665,7 +801,8 @@ namespace Spor
                 return (T: times.Count > 0 ? times[times.Count - 1] : f0.T, Fields: new[] { Log.T(times.Count > 0 ? times[times.Count - 1] : f0.T), f0.Module, text, null, null,
                                                      c.FindingFlags.TryGetValue(f0.Module + "\n" + f0.Text, out var ff) ? Rules.FlagCol(ff) : null },
                         More: c.FindingMore.TryGetValue(f0.Text ?? "", out var fm) ? fm : NoMore);
-            });
+            }).ToList();
+            findings = FoldInstalls(FoldSideloads(findings));
             var items = flagged.Select(r => (T: (DateTime?)r.T, Fields: new[] { Log.T(r.T), "timeline " + r.Src, r.Obj, r.Status, r.Details, Rules.FlagCol(Shown(r)) }, More: r.More))
                 .Concat(findings)
                 .Select((x, i) => (x.T, x.Fields, x.More, I: i))

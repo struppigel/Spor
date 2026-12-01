@@ -17,6 +17,8 @@
 #   skip-dir         name   NEW FILES: folder names not searched (caches, package folders)
 #   stale-task       task => program   PERSISTENCE: Windows tasks whose System32 program feature updates remove
 #   locked-task      task   PERSISTENCE: Windows tasks only SYSTEM can read (access denied is counted, not an error)
+#   script-task      task => script   PERSISTENCE: Windows tasks that run System32's powershell.exe with one script in System32
+#                    (hidden only for exactly that script, with nothing but switches around it, and no other action)
 #   webdav-host      regex  CLICKFIX: hosts of WebDAV shares that are normal (against the host name only, not a path)
 # Aggressive whitelist (command line -aggressive only; without it the lines are marked, see docs/.WHITELISTING.md):
 #   aggr:pair        regex => signer   per-user apps: a program in this folder, validly signed by exactly this signer
@@ -123,6 +125,10 @@ stale-task	\Microsoft\Windows\Location\Notifications => LocationNotificationWind
 stale-task	\Microsoft\Windows\UpdateOrchestrator\USO_UxBroker => MusNotification.exe
 
 locked-task	\Microsoft\Windows\Security\Pwdless\IntelligentPwdlessTask
+
+# Windows removes SMB1 with these; powershell -WindowStyle Hidden with a script is otherwise !suspicious
+script-task	\Microsoft\Windows\SMB\UninstallSMB1ClientTask => %windir%\system32\WindowsPowerShell\v1.0\Modules\SmbShare\DisableUnusedSmb1.ps1
+script-task	\Microsoft\Windows\SMB\UninstallSMB1ServerTask => %windir%\system32\WindowsPowerShell\v1.0\Modules\SmbShare\DisableUnusedSmb1.ps1
 
 # ---- aggressive whitelist (-aggressive) ----
 # per-user apps (PERSISTENCE Run keys, tasks, Startup; NETWORK): folder => the one signer their programs have. Not Discord:

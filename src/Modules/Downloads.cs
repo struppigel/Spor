@@ -51,6 +51,7 @@ namespace Spor.Modules
         {
             c.Out.Sub("Browser extensions not from a store", "Chromium profiles: extensions loaded unpacked or from the command line, and developer mode");
             var t = new Table("@changed", "[user", "[browser", "<flags", "*extension", "=details");
+            nwApps = 0;
             var seen = new HashSet<string>(Util.IC);   // an extension in Secure Preferences and Preferences: once
             foreach (var (user, browser, dir) in profiles.Distinct())
                 foreach (var file in new[] { "Secure Preferences", "Preferences" })
@@ -71,6 +72,7 @@ namespace Spor.Modules
                         foreach (var x in r.Value.Unpacked)
                         {
                             if (!seen.Add(dir + "|" + x.Id)) continue;
+                            if (Rules.Whitelist && BrowserExtensions.NwApp(x)) { nwApps++; continue; }   // a game packaged with NW.js
                             var name = x.Name.Length > 0 ? x.Name : BrowserExtensions.ManifestName(x.Path);
                             var item = (x.Path.Length > 0 ? x.Path : x.Id) + (name.Length > 0 ? " (" + Rules.Fix(name) + ")" : "");
                             var fl = new List<string> { BrowserExtensions.UnpackedFlag };
@@ -83,7 +85,10 @@ namespace Spor.Modules
                     catch (Exception e) { c.Err.Add($"extensions {browser} ({f}): {e.Message}"); }
                 }
             t.WriteTo(c.Out, "none");
+            if (nwApps > 0) c.Out.Comment($"Hidden: {Util.Plural(nwApps, "NW.js app", "NW.js apps")} (a folder with package.json and no manifest.json, run from the command line: games, not extensions); -nowhitelist lists them.");
         }
+
+        int nwApps;
 
         // ---------------- browser downloads ----------------
         void Browsers()

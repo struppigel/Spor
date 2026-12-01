@@ -25,6 +25,13 @@ namespace Spor.Modules
         /// <summary>A scheduled task set to hidden (not one of Windows') that runs a program that is not trusted.</summary>
         public const string HiddenTaskFlag = "!hidden-task";
 
+        /// <summary>A scheduled task under \Microsoft\ or by Microsoft that runs a program without a valid signature.</summary>
+        public const string FakeWindowsTaskFlag = "!fake-windows-task";
+
+        /// <summary>(pure) A task that claims to be Microsoft's: in the \Microsoft\ folder or with Microsoft as its author.</summary>
+        internal static bool PosesAsWindows(string name, string author) =>
+            (name ?? "").StartsWith(@"\Microsoft\", StringComparison.OrdinalIgnoreCase) || Regex.IsMatch(author ?? "", @"^\s*Microsoft\b", Util.RX);
+
         public void Execute(Ctx ctx)
         {
             c = ctx;
@@ -291,7 +298,9 @@ namespace Spor.Modules
             if (Rules.Lol.IsMatch(prog) && !fl.Contains("!lolbin")) fl.Add("!lolbin");
             var real = c.RealCase(prog);
             if (Names.RenamedDetail(c, real) != null) fl.Add(Names.RenamedFlag);
-            if ((Rules.Lol.IsMatch(prog) || Rules.Interpreter.IsMatch(prog)) && Rules.ArgsRunCode(Cmd.Args(cmd))) fl.Add("!suspicious");
+            if ((Rules.Lol.IsMatch(prog) || Rules.Interpreter.IsMatch(prog)) && Rules.ArgsRunCode(Cmd.Args(cmd))
+                && !(Util.Leaf(prog ?? "").Equals("cmd.exe", StringComparison.OrdinalIgnoreCase)
+                     && Rules.CmdStarts(Cmd.Args(cmd)) is string started && c.ByTrustedSigner(started))) fl.Add("!suspicious");
             if (Rules.InterpreterOutside(real, c.WinDir, Rules.HasUninstaller))
             {
                 fl.Add(Rules.InterpreterOutsideFlag);
@@ -302,6 +311,8 @@ namespace Spor.Modules
                 fl.Add(Names.RenamedPersistedFlag);
                 c.MarkPath(real, Names.RenamedPersistedFlag);
             }
+            if (c.SystemName(real) != null && !fl.Contains(Rules.SystemNameFlag)) fl.Add(Rules.SystemNameFlag);
+            if (Rules.Miner(prog, cmd) && !fl.Contains(Rules.MinerFlag)) fl.Add(Rules.MinerFlag);
             return Rules.DrivePath.IsMatch(prog) ? c.File(prog) : Rules.Fix(prog);
         }
 
@@ -396,7 +407,33 @@ namespace Spor.Modules
 
         readonly HashSet<string> hiddenTasks = new HashSet<string>(Util.IC);
         readonly Dictionary<string, int> publisherTasks = new Dictionary<string, int>(Util.IC);
-        int staleTasks, lockedTasks;
+        int staleTasks, lockedTasks, scriptTasks;
+
+        /// <summary>
+        /// (pure) PowerShell arguments that run the one script and nothing else: the script's path (as written, with %windir%) is in
+        /// them once, and around it only the switches Windows' own task uses (-ExecutionPolicy, -NonInteractive, -NoProfile,
+        /// -WindowStyle Hidden, the script's -Scenario), quotes and the "&amp;" that calls it. No newline, no -EncodedCommand, nothing else.
+        /// </summary>
+        internal static bool ScriptTaskArgs(string args, string script)
+        {
+            if (string.IsNullOrEmpty(args) || string.IsNullOrEmpty(script) || args.IndexOfAny(new[] { '\r', '\n' }) >= 0) return false;
+            int i = args.IndexOf(script, StringComparison.OrdinalIgnoreCase);
+            if (i < 0) return false;
+            var rest = args.Remove(i, script.Length);
+            if (rest.IndexOf(script, StringComparison.OrdinalIgnoreCase) >= 0) return false;
+            var tokens = rest.Replace("\"", " ").Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int k = 0; k < tokens.Length; k++)
+            {
+                var tk = tokens[k];
+                string next = k + 1 < tokens.Length ? tokens[k + 1] : "";
+                if (tk == "&" || Regex.IsMatch(tk, @"^-(NonInteractive|NoProfile|NoLogo)$", Util.RX)) continue;
+                if (Regex.IsMatch(tk, @"^-ExecutionPolicy$", Util.RX) && Regex.IsMatch(next, @"^(Unrestricted|Bypass|RemoteSigned)$", Util.RX)) { k++; continue; }
+                if (Regex.IsMatch(tk, @"^-WindowStyle$", Util.RX) && Regex.IsMatch(next, @"^Hidden$", Util.RX)) { k++; continue; }
+                if (Regex.IsMatch(tk, @"^-Scenario$", Util.RX) && Regex.IsMatch(next, @"^(Client|Server)$", Util.RX)) { k++; continue; }
+                return false;
+            }
+            return true;
+        }
 
         /// <summary>Windows tasks whose program feature updates remove (24H2+), with that program in System32.</summary>
         static Dictionary<string, string> StaleTasks => Whitelist.StaleTasks;   // resources/whitelist.txt, scope "stale-task"
@@ -638,11 +675,16 @@ namespace Spor.Modules
             IEnumerable<string> files;
             try { files = Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).ToList(); }
             catch (Exception e) { c.Out.None("cannot read " + root + ": " + e.Message); return; }
+            // what the Task Scheduler service has registered: a task without its file or SD still runs (see TaskCache)
+            var tree = TreeTasks();
+            registryOnlyTrusted = 0; windowsLeftovers = 0;
+            var fileNames = new HashSet<string>(Util.IC);
             foreach (var f in files)
             {
                 try
                 {
                     var name = f.Substring(root.Length);
+                    fileNames.Add(name);
                     var fi = new FileInfo(f);
                     var x = new XmlDocument(); x.LoadXml(Util.ReadText(f));
                     var ns = new XmlNamespaceManager(x.NameTable); ns.AddNamespace("t", "http://schemas.microsoft.com/windows/2004/02/mit/task");
@@ -654,6 +696,7 @@ namespace Spor.Modules
                         var pf = ProgF(cmd, out var prog, out var fl);
                         // the task's arguments are not part of its command: what they run is checked here
                         if ((Rules.Lol.IsMatch(prog) || Rules.Interpreter.IsMatch(prog)) && Rules.ArgsRunCode(args) && !fl.Contains("!suspicious")) fl.Add("!suspicious");
+                        if (Rules.Miner(prog, args) && !fl.Contains(Rules.MinerFlag)) fl.Add(Rules.MinerFlag);
                         var disp = Log.Item(pf.Path, pf.Status);
                         acts.Add((prog, disp + (args.Length > 0 ? "  " + Rules.Fix(args) : ""), fl, pf.Path, pf.Status, Rules.Fix(args)));
                     }
@@ -686,6 +729,14 @@ namespace Spor.Modules
                     if (Rules.Whitelist && StaleTasks.TryGetValue(name, out var staleExe) && acts.Count == 1
                         && acts[0].Prog.Equals(Path.Combine(c.WinDir, "System32", staleExe), StringComparison.OrdinalIgnoreCase) && !File.Exists(acts[0].Prog))
                     { hiddenTasks.Add(name); staleTasks++; continue; }
+                    // Windows' own tasks that run PowerShell with one of its scripts (SMB1 removal): by exact name and script path in
+                    // System32 (only TrustedInstaller writes there; the script may be gone once SMB1 is removed), the arguments around
+                    // it only switches
+                    if (Rules.Whitelist && Whitelist.ScriptTasks.TryGetValue(name, out var script) && acts.Count == 1
+                        && acts[0].Prog.Equals(Path.Combine(c.WinDir, @"System32\WindowsPowerShell\v1.0\powershell.exe"), StringComparison.OrdinalIgnoreCase)
+                        && c.SignedOk(acts[0].Prog) && ScriptTaskArgs(acts[0].Args, script)
+                        && Environment.ExpandEnvironmentVariables(script).StartsWith(Path.Combine(c.WinDir, "System32") + "\\", StringComparison.OrdinalIgnoreCase))
+                    { hiddenTasks.Add(name); scriptTasks++; continue; }
                     // tasks of well-known publishers (Lenovo, Google's updater, ...): every action a program validly signed by one, in
                     // Windows / Program Files or the publisher's ProgramData folder, with harmless arguments and no side-loaded DLL
                     if (Rules.Whitelist && acts.Count > 0 && PublisherTask(acts.Select(a => (a.Prog, a.Args, a.Fl)).ToList()) is string pub)
@@ -698,12 +749,18 @@ namespace Spor.Modules
                     var more = new List<string> { "program: " + Log.Item(first.Path ?? "(no action)", first.Status) };
                     if (!string.IsNullOrEmpty(first.Args)) more.Add("arguments: " + first.Args);
                     more.AddRange(acts.Skip(1).Select(a => "action: " + Log.Item(a.Path, a.Status, a.Args.Length > 0 ? "arguments " + a.Args : null, Rules.FlagCol(a.Fl))));
-                    var info = string.Join(", ", new[] { hidden ? "hidden" : null, string.IsNullOrEmpty(author) ? null : "author " + author }.Where(v => v != null));
+                    // Tarrask: the SD value of its Tree key deleted, so Task Scheduler and schtasks do not show it (the file is still here)
+                    string ghost = tree.TryGetValue(name, out var tk) && !tk.Sd && acts.Any(a => GhostRuns(a.Prog, a.Args, a.Fl))
+                                   ? TaskCache.Hidden(true, false) : null;
+                    var info = string.Join(", ", new[] { hidden ? "hidden" : null, string.IsNullOrEmpty(author) ? null : "author " + author, ghost }.Where(v => v != null));
                     if (info.Length > 0) more.Add("info: " + info);
                     foreach (var a in acts) more.AddRange(Modules(a.Prog).Select(m => "module: " + m));
                     // the task's flags: those of every action (a second action can be the one that downloads code); a program that is
                     // not trusted and not validly signed: !unsigned; a hidden task (not Windows') that runs one not trusted: !hidden-task
                     var taskFl = acts.SelectMany(a => a.Fl).Distinct().ToList();
+                    if (ghost != null) taskFl.Add(TaskCache.GhostFlag);
+                    // posing as Windows' own: under \Microsoft\ or by "Microsoft Corporation", but a program without a valid signature
+                    if (PosesAsWindows(name, author) && acts.Any(a => a.Prog.Length > 0 && Ctx.BadSig(a.Status))) taskFl.Add(FakeWindowsTaskFlag);
                     if (acts.Any(a => a.Prog.Length > 0 && !Trusted(a.Prog) && Ctx.BadSig(a.Line)) && !taskFl.Contains("!unsigned")) taskFl.Add("!unsigned");
                     if (hidden && !ms && acts.Any(a => a.Prog.Length > 0 && !Trusted(a.Prog)) && !taskFl.Contains(HiddenTaskFlag)) taskFl.Add(HiddenTaskFlag);
                     var strongFl = Rules.Strong(taskFl);
@@ -731,12 +788,18 @@ namespace Spor.Modules
                 catch (UnauthorizedAccessException) when (Rules.Whitelist && LockedTasks.Contains(f.Substring(root.Length))) { lockedTasks++; }
                 catch (Exception e) { c.Err.Add("Task " + f + ": " + e.Message); }
             }
+            foreach (var kv in tree.Where(kv => !fileNames.Contains(kv.Key)))
+                try { RegistryOnlyTask(kv.Key, kv.Value.Id, kv.Value.Sd, kv.Value.T, trows); }
+                catch (Exception e) { c.Err.Add("TaskCache " + kv.Key + ": " + e.Message); }
             var notes = new List<string>();
             if (publisherTasks.Count > 0)
                 notes.Add($"{Util.Plural(publisherTasks.Values.Sum(), "task", "tasks")} of well-known publishers, validly signed (" +
                           string.Join(", ", publisherTasks.OrderByDescending(kv => kv.Value).Select(kv => $"{kv.Key} {kv.Value}")) + ")");
+            if (scriptTasks > 0) notes.Add($"{Util.Plural(scriptTasks, "Windows task", "Windows tasks")} that run PowerShell with a script in System32 (SMB\\UninstallSMB1*)");
             if (staleTasks > 0) notes.Add($"{Util.Plural(staleTasks, "Windows task", "Windows tasks")} whose program a Windows update removed (Location\\Notifications, USO_UxBroker)");
             if (lockedTasks > 0) notes.Add($"{Util.Plural(lockedTasks, "Windows task", "Windows tasks")} only SYSTEM can read (Pwdless\\IntelligentPwdlessTask)");
+            if (registryOnlyTrusted > 0) notes.Add($"{Util.Plural(registryOnlyTrusted, "task", "tasks")} only in the registry (no task file) that run trusted programs, programs that are gone, or nothing");
+            if (windowsLeftovers > 0) notes.Add($"{Util.Plural(windowsLeftovers, "leftover", "leftovers")} of removed \\Microsoft\\ tasks older than the time window (a name in the registry, no task data: Windows upgrades leave them)");
             if (notes.Count > 0) c.Out.Comment("Hidden: " + string.Join("; ", notes) + "; -nowhitelist lists them.");
             foreach (var r in trows.OrderBy(r => r.T))
             {
@@ -767,6 +830,108 @@ namespace Spor.Modules
                 tet.WriteTo(c.Out);
             }
             foreach (var e in ev) e.Dispose();
+        }
+
+        int registryOnlyTrusted, windowsLeftovers;
+
+        /// <summary>
+        /// An action that makes a hidden or registry-only task !ghost-task: a program on disk that is not trusted, or one with a strong flag
+        /// (a LOLBin that runs code) or a hijacked COM handler. A program that is gone runs nothing: an app's leftover, counted.
+        /// </summary>
+        bool GhostRuns(string prog, string args, List<string> fl)
+        {
+            if (string.IsNullOrEmpty(prog)) return false;
+            bool onDisk;
+            try { onDisk = File.Exists(c.RealCase(prog)); } catch { onDisk = false; }
+            return onDisk && (!Trusted(prog, args) || Rules.Strong(fl).Count > 0 || fl.Contains("!com-hijack"));
+        }
+
+        /// <summary>Every task in TaskCache\Tree (a key with an Id): its name ("\x\y"), Id, whether it has an SD value, key write time.</summary>
+        Dictionary<string, (string Id, bool Sd, DateTime? T)> TreeTasks()
+        {
+            var res = new Dictionary<string, (string Id, bool Sd, DateTime? T)>(Util.IC);
+            void Walk(RegistryKey k, string name, int depth)
+            {
+                foreach (var sub in k.GetSubKeyNames())
+                    try
+                    {
+                        using (var s = k.OpenSubKey(sub))
+                        {
+                            if (s == null) continue;
+                            var n = name + "\\" + sub;
+                            if (s.GetValue("Id") is string id && id.Length > 0) res[n] = (id, s.GetValue("SD") != null, Native.LastWrite(s));
+                            if (depth < 12 && s.SubKeyCount > 0) Walk(s, n, depth + 1);
+                        }
+                    }
+                    catch (Exception e) when (e is System.Security.SecurityException || e is UnauthorizedAccessException) { }
+            }
+            try { using (var k = Registry.LocalMachine.OpenSubKey(TaskCache.TreePath)) if (k != null) Walk(k, "", 0); }
+            catch (Exception e) { c.Err.Add("TaskCache: " + e.Message); }
+            return res;
+        }
+
+        /// <summary>
+        /// A task the Task Scheduler has registered (TaskCache) without a file in System32\Tasks: what its Actions value runs. One that
+        /// runs a program that is not trusted is !ghost-task; one that runs trusted programs, gone programs or nothing is counted. A name
+        /// without its task data (Tasks\{Id}) is a removed task's leftover: listed with the context flag !task-leftover outside
+        /// \Microsoft\ or when written in the time window (TaskCache.ListLeftover), else counted.
+        /// </summary>
+        void RegistryOnlyTask(string name, string id, bool sd, DateTime? t, List<(DateTime T, string[] F, List<string> More, string Aggr)> trows)
+        {
+            byte[] blob; bool hasData;
+            using (var k = Registry.LocalMachine.OpenSubKey(TaskCache.TasksPath + "\\" + id)) { hasData = k != null; blob = k?.GetValue("Actions") as byte[]; }
+            if (TaskCache.ListLeftover(name, hasData, t, c.Since) is bool list)
+            {
+                // Autodetect still sees the name: an empty leftover of a known family's task is known malware
+                c.Observe("task", name, t, $"task {Rules.Fix(name)} (leftover in the registry, no task data)");
+                if (Rules.Whitelist && !list) { hiddenTasks.Add(name); windowsLeftovers++; return; }
+                var lfl = Rules.InfoFlag(TaskCache.LeftoverFlag);
+                trows.Add((t ?? DateTime.MinValue, new[] { Log.T(t), "task", "-", Rules.FlagCol(lfl), Rules.Fix(name) },
+                           new List<string> { "info: a removed task left its name behind (no task file, no task data: it cannot run); time = registry key written" }, null));
+                c.Event(t, "TSK", null, text: $"task {Rules.Fix(name)} registered (now a leftover in the registry, no task data)");
+                c.Find(t, $"task {Rules.Fix(name)}: leftover in the registry (no task file, no task data)", null, lfl);
+                return;
+            }
+            var acts = new List<(string Prog, string Line, List<string> Fl, string Path, string Status, string Args)>();
+            foreach (var a in TaskCache.ParseActions(blob))
+            {
+                if (a.Clsid != null)
+                {
+                    var (dll, where) = ComServer(a.Clsid);
+                    if (dll == null) continue;   // an unregistered COM handler runs nothing
+                    var cf = ProgF(dll, out var cprog, out var cfl);
+                    if (where != "HKLM") cfl.Add("!com-hijack");
+                    acts.Add((cprog, Log.Item(cf.Path, cf.Status), cfl, cf.Path + " (COM handler, " + where + ")", cf.Status, ""));
+                    continue;
+                }
+                var pf = ProgF(a.Command, out var prog, out var fl);
+                if ((Rules.Lol.IsMatch(prog) || Rules.Interpreter.IsMatch(prog)) && Rules.ArgsRunCode(a.Args) && !fl.Contains("!suspicious")) fl.Add("!suspicious");
+                if (Rules.Miner(prog, a.Args) && !fl.Contains(Rules.MinerFlag)) fl.Add(Rules.MinerFlag);
+                acts.Add((prog, Log.Item(pf.Path, pf.Status) + (a.Args.Length > 0 ? "  " + Rules.Fix(a.Args) : ""), fl, pf.Path, pf.Status, Rules.Fix(a.Args)));
+            }
+            var taskItem = $"task {Rules.Fix(name)}: {(acts.Count > 0 ? acts[0].Line : "(no action)")}";
+            c.Observe("task", name, t, taskItem);
+            foreach (var a in acts)
+            {
+                if (Rules.DrivePath.IsMatch(a.Prog)) c.Observe("path", a.Prog, t);
+                c.Observe("cmd", (a.Prog + " " + a.Args).Trim(), t, taskItem);
+            }
+            bool untrusted = acts.Any(a => GhostRuns(a.Prog, a.Args, a.Fl));
+            if (Rules.Whitelist && !untrusted) { hiddenTasks.Add(name); registryOnlyTrusted++; return; }
+            var first = acts.FirstOrDefault();
+            var more = new List<string> { "program: " + Log.Item(first.Path ?? "(no action)", first.Status) };
+            if (!string.IsNullOrEmpty(first.Args)) more.Add("arguments: " + first.Args);
+            more.AddRange(acts.Skip(1).Select(a => "action: " + Log.Item(a.Path, a.Status, a.Args.Length > 0 ? "arguments " + a.Args : null, Rules.FlagCol(a.Fl))));
+            more.Add("info: " + TaskCache.Hidden(false, sd) + "; time = registry key written");
+            var taskFl = acts.SelectMany(a => a.Fl).Distinct().ToList();
+            if (acts.Any(a => a.Prog.Length > 0 && !Trusted(a.Prog) && Ctx.BadSig(a.Line)) && !taskFl.Contains("!unsigned")) taskFl.Add("!unsigned");
+            if (untrusted) taskFl.Add(TaskCache.GhostFlag);
+            trows.Add((t ?? DateTime.MinValue, new[] { Log.T(t), "task", "-", Rules.FlagCol(taskFl), Rules.Fix(name) }, more, null));
+            if (first.Prog != null && Rules.DrivePath.IsMatch(first.Prog)) c.Event(t, "TSK", first.Prog, $"task {name} registered (only in the registry)");
+            else c.Event(t, "TSK", null, text: $"task {Rules.Fix(name)} registered (only in the registry)");
+            if (untrusted)
+                c.Find(t, $"task {Rules.Fix(name)} (only in the registry): {Log.Item(first.Path ?? "(no action)", first.Status)}",
+                       string.IsNullOrEmpty(first.Args) ? null : "arguments " + first.Args, taskFl);
         }
 
         void Startup()

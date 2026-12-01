@@ -15,7 +15,7 @@ namespace Spor.Tests
         public void TheBuiltInFileHasEveryScope()
         {
             foreach (var scope in Whitelist.NoiseModules.Select(m => "noise:" + m)
-                         .Concat(new[] { "staging", "script-noise", "breadcrumb", "skip-dir", "stale-task", "locked-task" }))
+                         .Concat(new[] { "staging", "script-noise", "breadcrumb", "skip-dir", "stale-task", "locked-task", "script-task" }))
                 Assert.True(Built.Of(scope).Count > 0, scope);
         }
 

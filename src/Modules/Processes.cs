@@ -91,7 +91,10 @@ namespace Spor.Modules
                 var extra = new List<string>();   // flags besides the name flags (Rules.Flags), which the timeline adds itself
                 if (chain.Any(a => a.Proc != null && Rules.ProxyExec(a.Proc.Path ?? a.Proc.Name, a.Proc.CommandLine, path))) extra.Add("!proxy-exec");
                 if (Names.RenamedDetail(c, path) != null) extra.Add(Names.RenamedFlag);
-                if ((Rules.Lol.IsMatch(path) || Rules.Interpreter.IsMatch(path)) && Rules.ArgsRunCode(Cmd.Args(p.CommandLine))) extra.Add("!suspicious");
+                // not cmd /c "<a program validly signed by a well-known publisher>" (Lenovo's LSB.exe updater)
+                if ((Rules.Lol.IsMatch(path) || Rules.Interpreter.IsMatch(path)) && Rules.ArgsRunCode(Cmd.Args(p.CommandLine))
+                    && !(Util.Leaf(path).Equals("cmd.exe", StringComparison.OrdinalIgnoreCase)
+                         && Rules.CmdStarts(Cmd.Args(p.CommandLine)) is string started && c.ByTrustedSigner(started))) extra.Add("!suspicious");
                 if (Rules.HeadlessDebug(path, p.CommandLine) && !extra.Contains("!suspicious")) extra.Add("!suspicious");   // a browser run by another program
                 if (Rules.InjectionHostArgs(path, p.CommandLine)) extra.Add(Rules.InjectionHostFlag);   // calc.exe tunnel --url ..., charmap.exe --wd
                 if (Rules.InterpreterOutside(path, c.WinDir, Rules.HasUninstaller))
@@ -99,6 +102,8 @@ namespace Spor.Modules
                     extra.Add(Rules.InterpreterOutsideFlag);
                     c.MarkPath(path, Rules.InterpreterOutsideFlag);   // its other timeline lines (SRUM, PCA, network) too
                 }
+                if (c.SystemName(path) != null) extra.Add(Rules.SystemNameFlag);   // RuntimeBroker.exe in C:\Recovery\OEM
+                if (Rules.Miner(path, p.CommandLine)) extra.Add(Rules.MinerFlag);   // --algo ... --url stratum://...
                 var hits = Sideload.For(c, path);
                 var flags = Rules.Flags(path).Concat(extra).Distinct().ToList();
                 if (!(outside || !signedOk || argsBad || badMods.Count > 0 || hits.Count > 0 || Rules.Strong(flags).Count > 0)) continue;
@@ -132,10 +137,25 @@ namespace Spor.Modules
                     t.Aggr("helper processes an app started from its own program (--type=)");
                 foreach (var h in hits) { t.More("module", Sideload.ModuleLine(c, h)); Sideload.Events(c, h); }
                 foreach (var m in badMods.Where(m => !hits.Any(h => h.Dll.Path.Equals(m, StringComparison.OrdinalIgnoreCase))))
+                {
+                    // a proxy of a Windows DLL, whatever loaded it (an unsigned host is no side-loading hit)
+                    string proxy = null;
+                    try { if (File.Exists(Path.Combine(c.WinDir, "System32", Path.GetFileName(m)))) proxy = Sideload.WindowsProxy(m, true, Pe.Read(m)); } catch { }
+                    if (proxy != null)
+                    {
+                        var mf = c.F(m);
+                        t.More("module", Log.Item(mf.Path, mf.Status, "loaded by " + Path.GetFileName(path) + "; " + proxy, Sideload.Flag));
+                        c.MarkPath(m, Sideload.Flag);
+                        c.Find(File.GetCreationTimeUtc(m), $"{Path.GetFileName(path)} (pid {p.Pid}) loaded {c.File(m)}", proxy, new List<string> { Sideload.Flag });
+                        continue;
+                    }
                     t.More("module", c.File(m), plainApp && m.StartsWith(Util.Folder(path) + "\\", StringComparison.OrdinalIgnoreCase) && Rules.Flags(m).Count == 0
                                                 && c.MarksOf(m).Count == 0 ? "unsigned modules in the program's own folder" : null);
+                }
                 if (mods == null) { t.More("modules", "no access"); noAccess++; }
                 var details = $"running, pid {p.Pid}" + (chain.Count > 0 && chain[0].Proc != null ? ", parent " + chain[0].Proc.Leaf : "");
+                // why a Windows tool is !suspicious: its command line (the SUMMARY line has no other place for it)
+                if (extra.Contains("!suspicious") && !string.IsNullOrEmpty(p.CommandLine)) details += "; command line " + Rules.Fix(Util.Clip(p.CommandLine));
                 c.Event(p.Created, "PROC", path, details, extra.Count > 0 ? extra : null, pid: p.Pid);
                 if (Rules.Strong(extra).Count > 0 && (!p.Created.HasValue || p.Created < c.Since))
                     c.Find(p.Created, $"running process {f.Path} (pid {p.Pid}), {ChainText(chain, wmi, p.Created, c.ProcessStarts)}", null, Rules.Strong(extra));

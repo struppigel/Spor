@@ -368,11 +368,25 @@ namespace Spor
             }
         }
 
-        /// <summary>The flags of a file with !lolbin-copy added when LolbinCopy finds one (a new list).</summary>
+        readonly Dictionary<string, string> systemNames = new Dictionary<string, string>(Util.IC);
+
+        /// <summary>Rules.SystemName for a file on disk (its signature; null for a gone file), cached: the detail, or null.</summary>
+        public string SystemName(string p)
+        {
+            if (string.IsNullOrEmpty(p) || !Rules.DrivePath.IsMatch(p) || !Rules.SystemNameCandidate(Util.Leaf(p))) return null;
+            var real = RealCase(p);
+            if (systemNames.TryGetValue(real, out var r)) return r;
+            string sig = null;
+            try { if (System.IO.File.Exists(real)) sig = Signature.Check(real).Status; } catch { }
+            return systemNames[real] = Rules.SystemName(real, sig);
+        }
+
+        /// <summary>The flags of a file with !lolbin-copy and !system-name added when LolbinCopy / SystemName find one (a new list).</summary>
         public List<string> WithLolbinCopy(string p, IEnumerable<string> flags)
         {
             var f = (flags ?? Enumerable.Empty<string>()).ToList();
             if (LolbinCopy(p) != null && !f.Contains(Rules.LolbinCopyFlag)) f.Add(Rules.LolbinCopyFlag);
+            if (SystemName(p) != null && !f.Contains(Rules.SystemNameFlag)) f.Add(Rules.SystemNameFlag);
             return f;
         }
         /// <summary>Flags of a finding (Find with flags), by module and text.</summary>

@@ -58,11 +58,20 @@ namespace Spor
         }
 
         /// <summary>Lines that do nothing: comments, "@echo off", batch labels (":START"), setlocal / endlocal.</summary>
-        static readonly Regex Comment = new Regex(@"^\s*(@?rem\b|::|#|@?echo\s+(off|on)\s*$|;|:[A-Za-z_][\w.-]*\s*$|@?(setlocal|endlocal)\b)", Util.RX);
+        static readonly Regex Comment = new Regex(@"^\s*(@?:*rem\b|::|#|@?echo\s+(off|on)\s*$|;|:[A-Za-z_][\w.-]*\s*$|@?(setlocal|endlocal)\b)", Util.RX);
 
-        /// <summary>The lines of a script that act: no comments, no blank lines, no "@echo off", no labels.</summary>
+        /// <summary>
+        /// The lines of a script that act: no comments (also ":rem"), no blank lines, no "@echo off", no labels; a line written again
+        /// (the same rmdir four times) once. Not VBScript's "'": in a .ps1 or .js a leading quote starts a string that can be run.
+        /// </summary>
         public static List<string> Commands(string text) =>
-            Regex.Split(text ?? "", "\r?\n").Select(l => l.Trim()).Where(l => l.Length > 0 && !Comment.IsMatch(l)).ToList();
+            Regex.Split(text ?? "", "\r?\n").Select(l => l.Trim()).Where(l => l.Length > 0 && !Comment.IsMatch(l)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+        /// <summary>
+        /// Lines that write text, not run it: echo (into a .url file), a VBScript property set ("Shortcut.Arguments = "..."). Not with a
+        /// pipe or a second command ("echo IEX(...) | powershell -") or a call that runs something (.Run, .Exec, ShellExecute).
+        /// </summary>
+        static readonly Regex WritesText = new Regex(@"^(?!.*([|&]|\.run\b|\.exec\b|shellexecute))(@?echo[\s.(]|\w+(\.\w+)+\s*=)", Util.RX);
 
         /// <summary>(pure) The commands in the order shown: those that give a reason (Reasons) first, the rest as written.</summary>
         public static List<string> ShowOrder(IEnumerable<string> commands) =>
@@ -167,7 +176,8 @@ namespace Spor
                     args = sp > 0 ? c.Substring(sp + 1) : "";
                 }
                 args = OwnFolder.Replace(args, " ");
-                if ((Rules.PsSus.IsMatch(c) || Rules.ArgsRunCode(args)) && !r.Contains("runs code")) r.Add("runs code");
+                // a URL echoed into a shortcut file or set on a shortcut object (Lenovo's marketplace link) runs nothing
+                if (!WritesText.IsMatch(c) && (Rules.PsSus.IsMatch(c) || Rules.ArgsRunCode(args)) && !r.Contains("runs code")) r.Add("runs code");
                 if (Restores.IsMatch(c) && !r.Contains("restores a scheduled task or the machine ID")) r.Add("restores a scheduled task or the machine ID");
             }
             return r;

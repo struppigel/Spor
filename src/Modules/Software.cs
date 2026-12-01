@@ -24,6 +24,16 @@ namespace Spor.Modules
         public string Name => "SOFTWARE";
         public string Description => "programs installed, updated or removed recently";
 
+        /// <summary>
+        /// (pure) Every URL in a package's source text is on a host of Microsoft (microsoft.com, windowsupdate.com, its .microsoft TLD:
+        /// sb.teams.static.microsoft). The host only: "https://attacker.example/teams.microsoft/x" is not one.
+        /// </summary>
+        internal static bool MicrosoftHost(string text)
+        {
+            var hosts = Regex.Matches(text ?? "", @"https?://([^/\s:?#]+)", Util.RX).Cast<Match>().Select(m => m.Groups[1].Value).ToList();
+            return hosts.Count > 0 && hosts.All(h => Regex.IsMatch(h, @"(^|\.)(microsoft|windowsupdate|msftconnecttest)\.com$|\.microsoft$", Util.RX));
+        }
+
         Ctx c;
         /// <summary>The Uninstall subkeys read (Installed): a Windows Installer event of one of them is not a second Autodetect value.</summary>
         readonly HashSet<string> uninstallKeys = new HashSet<string>(Util.IC);
@@ -103,8 +113,11 @@ namespace Spor.Modules
                 // signing certificate matches the publisher the ID is derived from)
                 bool ms = (fam.Valid && Regex.IsMatch(who, @"^Microsoft (Corporation|Windows)|^Windows \(SystemApps\)", Util.RX)) || Regex.IsMatch(o.Pkg, @"_(8wekyb3d8bbwe|cw5n1h2txyewy)$", Util.RX);
                 // installed from a web page: flagged unless the app is validly signed by a well-known publisher (its own updater downloads from its site)
-                var web = Regex.IsMatch(o.Src + " " + o.From, @"^https?://|\shttps?://|ms-appinstaller:", Util.RX) && !Regex.IsMatch(o.Src + " " + o.From, @"(^|\.)(microsoft|windowsupdate|msftconnecttest)\.com/", Util.RX);
-                var fl = new List<string>(); if (web && !(fam.Valid && Rules.TrustedSigners.Contains(who))) fl.Add("!from-web");
+                // Microsoft's own hosts, also under its .microsoft TLD (Teams: sb.teams.static.microsoft)
+                // the host only (not a path segment like attacker.example/teams.microsoft/)
+                var web = Regex.IsMatch(o.Src + " " + o.From, @"^https?://|\shttps?://|ms-appinstaller:", Util.RX) && !MicrosoftHost(o.Src + " " + o.From);
+                // and Microsoft's packages (its publisher ID: no one else can sign one), whatever the host
+                var fl = new List<string>(); if (web && !ms && !(fam.Valid && Rules.TrustedSigners.Contains(who))) fl.Add("!from-web");
                 if (Rules.Whitelist && ms && fl.Count == 0) { hidden += o.N; continue; }   // Microsoft's own packages, also failed updates ("in use")
                 // the package's install folder (FRST "Packages:" names it); for a package that is gone, the folder it had
                 var folder = dir ?? Path.Combine(Ctx.Env("ProgramFiles") ?? @"C:\Program Files", "WindowsApps", o.Pkg);

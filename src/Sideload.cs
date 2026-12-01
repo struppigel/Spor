@@ -115,6 +115,18 @@ namespace Spor
             return hits;
         }
 
+        /// <summary>
+        /// (pure) A module loaded from outside Windows and Program Files that stands in for one of Windows' DLLs: named like a DLL in
+        /// System32 (windowsHasName) and most of its exports forward or jump (a proxy that passes the real calls on). Whatever loaded it,
+        /// signed or not (FRST64.exe loading a version.dll planted in Downloads): the evidence for its line, or null.
+        /// </summary>
+        public static string WindowsProxy(string modulePath, bool windowsHasName, PeInfo pe)
+        {
+            if (!windowsHasName || pe == null || string.IsNullOrEmpty(modulePath) || Rules.InTrustedLocation(modulePath)) return null;
+            int n = pe.Exports.Count, fw = pe.ForwardedExports;
+            return n >= 2 && fw * 2 > n ? $"proxy of Windows' {System.IO.Path.GetFileName(modulePath)}, exports forwarded: {fw} of {n}" : null;
+        }
+
         /// <summary>A file on disk: signature, version and PE headers read when the rule asks for them.</summary>
         public static PeFile FromDisk(string p) =>
             new PeFile(p, () => { var sg = Signature.Check(p); return (sg.Valid, sg.Signer, sg.Status); }, () => Signature.Names(p).Original, () => Pe.Read(p));
