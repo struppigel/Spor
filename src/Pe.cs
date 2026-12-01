@@ -55,6 +55,28 @@ namespace Spor
             catch { return PeInfo.Empty; }
         }
 
+        const int MaxResEntries = 4096, MaxResName = 256;
+
+        /// <summary>
+        /// The data of one resource of a program (type and name: "INTEGRITY", "ELECTRONASAR"; "#10" for a numeric ID), or null. Reads only
+        /// the headers and the resource directory's path to it; Parse does not read resources (side-loading checks pay nothing for it).
+        /// </summary>
+        public static byte[] Resource(string path, string type, string name, int maxData = 64 * 1024)
+        {
+            try
+            {
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096))
+                    return Resource(fs, type, name, maxData);
+            }
+            catch { return null; }
+        }
+
+        public static byte[] Resource(Stream s, string type, string name, int maxData = 64 * 1024)
+        {
+            try { return s == null || type == null || name == null ? null : new Reader(s, DefaultMaxRead).Resource(type, name, maxData); }
+            catch { return null; }
+        }
+
         sealed class Reader
         {
             struct Section { public uint Va, VSize, Raw, RawSize; }
@@ -113,37 +135,107 @@ namespace Spor
                 return Encoding.ASCII.GetString(b, 0, n);
             }
 
-            public PeInfo Parse()
+            // set by Headers()
+            byte[] opt;
+            int ddStart;
+            uint ndd;
+            bool is64;
+            ulong imageBase;
+            ushort characteristics;
+            long end;
+
+            (uint Rva, uint Size) Dir(int i) => i < ndd && ddStart + i * 8 + 8 <= opt.Length ? (U32(opt, ddStart + i * 8), U32(opt, ddStart + i * 8 + 4)) : (0u, 0u);
+
+            /// <summary>The DOS, PE and optional headers and the section table; false when it is no PE file.</summary>
+            bool Headers()
             {
                 var dos = At(0, 64);
-                if (dos == null || dos.Length < 64 || dos[0] != 'M' || dos[1] != 'Z') return PeInfo.Empty;
+                if (dos == null || dos.Length < 64 || dos[0] != 'M' || dos[1] != 'Z') return false;
                 long pe = U32(dos, 0x3C);
-                if (pe < 4 || pe > 64 * 1024) return PeInfo.Empty;
+                if (pe < 4 || pe > 64 * 1024) return false;
                 var h = At(pe, 24);
-                if (h == null || h.Length < 24 || h[0] != 'P' || h[1] != 'E' || h[2] != 0 || h[3] != 0) return PeInfo.Empty;
+                if (h == null || h.Length < 24 || h[0] != 'P' || h[1] != 'E' || h[2] != 0 || h[3] != 0) return false;
                 int nsec = U16(h, 6), optSize = U16(h, 20);
-                ushort characteristics = U16(h, 22);
-                if (nsec == 0 || nsec > 96 || optSize < 96) return PeInfo.Empty;
-                var opt = At(pe + 24, optSize);
-                if (opt == null || opt.Length < optSize) return PeInfo.Empty;
+                characteristics = U16(h, 22);
+                if (nsec == 0 || nsec > 96 || optSize < 96) return false;
+                opt = At(pe + 24, optSize);
+                if (opt == null || opt.Length < optSize) return false;
                 ushort magic = U16(opt, 0);
-                bool is64 = magic == 0x20b;
-                if (!is64 && magic != 0x10b) return PeInfo.Empty;
-                ulong imageBase = is64 ? U64(opt, 24) : U32(opt, 28);
+                is64 = magic == 0x20b;
+                if (!is64 && magic != 0x10b) return false;
+                imageBase = is64 ? U64(opt, 24) : U32(opt, 28);
                 sizeOfHeaders = U32(opt, 60);
-                int ddStart = is64 ? 112 : 96;
-                uint ndd = U32(opt, is64 ? 108 : 92);
-                (uint Rva, uint Size) Dir(int i) => i < ndd && ddStart + i * 8 + 8 <= opt.Length ? (U32(opt, ddStart + i * 8), U32(opt, ddStart + i * 8 + 4)) : (0u, 0u);
+                ddStart = is64 ? 112 : 96;
+                ndd = U32(opt, is64 ? 108 : 92);
 
                 var st = At(pe + 24 + optSize, nsec * 40);
-                if (st == null || st.Length < nsec * 40) return PeInfo.Empty;
+                if (st == null || st.Length < nsec * 40) return false;
                 secs = new Section[nsec];
-                long end = 0;
+                end = 0;
                 for (int i = 0; i < nsec; i++)
                 {
                     secs[i] = new Section { VSize = U32(st, i * 40 + 8), Va = U32(st, i * 40 + 12), RawSize = U32(st, i * 40 + 16), Raw = U32(st, i * 40 + 20) };
                     if (secs[i].RawSize > 0) end = Math.Max(end, (long)secs[i].Raw + secs[i].RawSize);
                 }
+                return true;
+            }
+
+            /// <summary>
+            /// A resource's data (type, then name, then its first language), or null: missing, over maxData, or any offset outside the
+            /// resource directory. Names compare case-insensitively (FindResource upper-cases them); "#10" is the numeric ID 10.
+            /// </summary>
+            public byte[] Resource(string type, string name, int maxData)
+            {
+                if (!Headers()) return null;
+                var d = Dir(2);
+                if (d.Rva == 0 || d.Size < 16) return null;
+                long root = Off(d.Rva);
+                if (root < 0) return null;
+
+                bool NameIs(uint field, string want)
+                {
+                    if ((field & 0x80000000) == 0)
+                        return want.StartsWith("#", StringComparison.Ordinal) && uint.TryParse(want.Substring(1), out var id) && id == field;
+                    long so = field & 0x7FFFFFFF;
+                    if (so + 2 > d.Size) return false;
+                    int n = U16(At(root + so, 2), 0);
+                    if (n == 0 || n > MaxResName || so + 2 + n * 2L > d.Size) return false;
+                    var b = At(root + so + 2, n * 2);
+                    return b != null && b.Length == n * 2 && Encoding.Unicode.GetString(b).Equals(want, StringComparison.OrdinalIgnoreCase);
+                }
+
+                // the entry of a directory (offset rel in the resource directory) with that name (null: the first), its offset field
+                long Find(long rel, string want, bool subdir)
+                {
+                    if (rel < 0 || rel + 16 > d.Size) return -1;
+                    var h = At(root + rel, 16);
+                    if (h == null || h.Length < 16) return -1;
+                    int n = U16(h, 12) + U16(h, 14);
+                    if (n == 0 || n > MaxResEntries || rel + 16 + n * 8L > d.Size) return -1;
+                    var e = At(root + rel + 16, n * 8);
+                    if (e == null || e.Length < n * 8) return -1;
+                    for (int i = 0; i < n; i++)
+                    {
+                        uint field = U32(e, i * 8), off = U32(e, i * 8 + 4);
+                        if (((off & 0x80000000) != 0) != subdir) continue;
+                        if (want == null || NameIs(field, want)) return off & 0x7FFFFFFF;
+                    }
+                    return -1;
+                }
+
+                long lang = Find(Find(Find(0, type, true), name, true), null, false);
+                if (lang < 0 || lang + 16 > d.Size) return null;
+                var de = At(root + lang, 16);
+                if (de == null || de.Length < 16) return null;
+                uint size = U32(de, 4);
+                if (size == 0 || size > maxData) return null;
+                var data = At(Off(U32(de, 0)), (int)size);
+                return data != null && data.Length == size ? data : null;
+            }
+
+            public PeInfo Parse()
+            {
+                if (!Headers()) return PeInfo.Empty;
                 var info = new PeInfo { Valid = true, Is64 = is64, IsDll = (characteristics & 0x2000) != 0, OverlayOffset = end };
                 var cert = Dir(4);   // the security directory holds a file offset, not an RVA
                 if (cert.Rva != 0 && cert.Size != 0) { info.CertOffset = cert.Rva; info.CertSize = cert.Size; }

@@ -521,7 +521,7 @@ namespace Spor
             return Signature.Check(real).Valid;
         }
 
-        HashSet<string> installFolders;
+        Dictionary<string, DateTime?> installFolders;   // folder (ending in \) -> the latest write of an Uninstall key naming it
 
         /// <summary>
         /// The file is in the folder of an installed program (Uninstall keys, machine and per user: InstallLocation, the folders of
@@ -530,14 +530,34 @@ namespace Spor
         /// </summary>
         public bool InInstalledFolder(string p)
         {
+            InstallFolders();
+            return installFolders.Keys.Any(f => (p ?? "").StartsWith(f, StringComparison.OrdinalIgnoreCase));
+        }
+
+        /// <summary>
+        /// When the program a file belongs to was last installed or updated: the latest write time of the Uninstall keys whose folders
+        /// (InInstalledFolder) hold the file; null when none does. PATCHED APPS: an app.asar changed after it.
+        /// </summary>
+        public DateTime? InstallTime(string p)
+        {
+            InstallFolders();
+            DateTime? best = null;
+            foreach (var kv in installFolders)
+                if ((p ?? "").StartsWith(kv.Key, StringComparison.OrdinalIgnoreCase) && kv.Value.HasValue && (best == null || kv.Value > best)) best = kv.Value;
+            return best;
+        }
+
+        void InstallFolders()
+        {
             if (installFolders == null)
             {
-                installFolders = new HashSet<string>(Util.IC);
-                void Add(string f)
+                installFolders = new Dictionary<string, DateTime?>(Util.IC);
+                void Add(string f, DateTime? t)
                 {
                     f = (f ?? "").Trim().Trim('"').TrimEnd('\\');
                     if (!Rules.DrivePath.IsMatch(f) || Rules.DropLocation(f + "\\x") || Names.RandomFolder(f + "\\x")) return;
-                    installFolders.Add(f + "\\");
+                    f += "\\";
+                    if (!installFolders.TryGetValue(f, out var had) || (t.HasValue && (had == null || t > had))) installFolders[f] = t ?? had;
                 }
                 var keys = new List<(RegistryKey Root, string Path)>
                 {
@@ -554,17 +574,17 @@ namespace Spor
                                     using (var k = u.OpenSubKey(n))
                                     {
                                         if (k == null) continue;
-                                        Add(Convert.ToString(k.GetValue("InstallLocation")));
+                                        var written = Native.LastWrite(k);
+                                        Add(Convert.ToString(k.GetValue("InstallLocation")), written);
                                         foreach (var v in new[] { "DisplayIcon", "UninstallString" })
                                         {
                                             var prog = Cmd.Program(Regex.Replace(Convert.ToString(k.GetValue(v)) ?? "", @",-?\d+$", ""), WinDir);
-                                            if (Rules.DrivePath.IsMatch(prog ?? "")) Add(Util.Folder(prog));
+                                            if (Rules.DrivePath.IsMatch(prog ?? "")) Add(Util.Folder(prog), written);
                                         }
                                     }
                     }
                     catch { }
             }
-            return installFolders.Any(f => (p ?? "").StartsWith(f, StringComparison.OrdinalIgnoreCase));
         }
 
         /// <summary>A file on disk validly signed by a well-known publisher (resources/publishers.txt): Riot's vgk.sys, NordVPN's driver.</summary>

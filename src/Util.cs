@@ -91,6 +91,9 @@ namespace Spor
         /// <summary>One line: line breaks become spaces, other control characters are removed. Never shortened (n is ignored; the log keeps full text).</summary>
         public static string Clip(object o, int n = 0) => LineBreaks.Replace(Controls.Replace(Convert.ToString(o) ?? "", ""), " ").Trim();
 
+        /// <summary>The first n characters and "…" (for long text on a sub-line: a command, a script's start).</summary>
+        public static string Cut(string s, int n) => s == null || s.Length <= n ? s : s.Substring(0, n) + "…";
+
         /// <summary>Shannon entropy of bytes in bits per byte: 8 = random or encrypted, below 5 = text, 0 = one repeated value.</summary>
         public static double Entropy(byte[] b, int count = -1)
         {

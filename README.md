@@ -25,6 +25,7 @@ Spor started as a set of my PowerShell snippets for malware removal help.
 * Persistence with times: Run keys, services, scheduled tasks (also deleted ones), Startup folders, WMI subscriptions
 * Defender detections and exclusions, proxy settings, root certificates, browser extensions
 * ClickFix traces, remote access tools, network connections and DNS cache
+* Patched apps: Discord's index.js and Electron apps' app.asar (wallets) changed by token and wallet stealers
 * USB worm profile: hidden items on USB drives, autorun.inf, shortcuts, USB device history
 * Autodetect of known malware families (RenLoader, PavinLoader, CountLoader, ...)
 * Signature check and hashes of every program file, and a whitelist that hides validly signed files in trusted locations

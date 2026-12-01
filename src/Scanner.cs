@@ -27,7 +27,7 @@ namespace Spor
         public static readonly IModule[] All =
         {
             new Prefetch(), new Amcache(), new ExecEvidence(), new Files(), new Timestomp(), new Downloads(), new Software(), new Persistence(),
-            new Processes(), new Security(), new ClickFix(), new RemoteAccess(), new Network(), new Accounts(), new Drops(), new Usb()
+            new Processes(), new Security(), new ClickFix(), new RemoteAccess(), new Network(), new Accounts(), new Drops(), new Patched(), new Usb()
         };
 
         /// <summary>
@@ -72,6 +72,7 @@ namespace Spor
             ("NEW", "file created"),
             ("STP", "timestamps set, possibly faked (timestomping)"),
             ("DRP", "drop folder sweep: a loader project folder in a Windows cache or system folder (time = folder created)"),
+            ("PAT", "app code changed: Discord index.js or an Electron app.asar (time = file modified)"),
             ("DL", "browser download"),
             ("OPN", "file opened in Explorer"),
             ("ISO", "disk image mounted"),
@@ -477,7 +478,7 @@ namespace Spor
         /// Sub-lines the SUMMARY writes under a line: a download's addresses, a Defender detection's items, the first folder of a drop
         /// folder's group, and the ShimCache time of a copied file.
         /// </summary>
-        static readonly HashSet<string> SummaryKeys = new HashSet<string> { "from", "page", "referrer", "file", "process", "resource", "group", "shimcache", "dll", "command" };
+        static readonly HashSet<string> SummaryKeys = new HashSet<string> { "from", "page", "referrer", "file", "process", "resource", "group", "shimcache", "dll", "command", "content", "urls", "program" };
 
         static Log Timeline(Ctx c, out List<Row> result)
         {

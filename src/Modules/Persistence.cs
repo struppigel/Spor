@@ -226,7 +226,7 @@ namespace Spor.Modules
             var shown = ResetHooks.ShowOrder(r.Commands);
             foreach (var cmd in shown.Take(ResetHooks.MaxCommands))
             {
-                r.More.Add(("command", Rules.Fix(Cut(Util.Clip(cmd), 200))));
+                r.More.Add(("command", Rules.Fix(Util.Cut(Util.Clip(cmd), 200))));
                 if (ResetHooks.Decoded(cmd) is string dec) r.More.Add(("decoded", Rules.Fix(dec)));
             }
             if (shown.Count > ResetHooks.MaxCommands) r.More.Add(("info", $"+{shown.Count - ResetHooks.MaxCommands} more commands"));
@@ -276,9 +276,6 @@ namespace Spor.Modules
         {
             try { return Path.IsPathRooted(p) ? p : Path.Combine(oem, p); } catch (ArgumentException) { return null; }
         }
-
-        /// <summary>Text cut to n characters with "…".</summary>
-        static string Cut(string s, int n) => s == null || s.Length <= n ? s : s.Substring(0, n) + "…";
 
         /// <summary>The start of a hook file (at most ResetHooks.MaxText bytes) and whether it is bigger ('' when unreadable).</summary>
         static (string Text, bool TooBig) ReadHook(string f, int max = ResetHooks.MaxText)

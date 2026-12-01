@@ -501,10 +501,28 @@ namespace Spor
             if (Has(@"(^|\\)(python3[\d]*|libpython3[\d.]*)\.dll$") && Has(@"^(lib|renpy)\\|(^|\\)base_library\.zip$")) return "Python";
             if (Has(@"(^|\\)autoit3[^\\]*\.exe$") || Has(@"^[^\\]+\.a3x$")) return "AutoIt";
             if (Has(@"(^|\\)node\.exe$")) return "Node.js";
-            if (Has(@"^resources\\app\.asar$")) return "Electron";
+            if (rel.Any(r => r.Equals(ElectronAsarRel, StringComparison.OrdinalIgnoreCase))) return "Electron";
             if (Has(@"(^|\\)jre\\bin\\javaw?\.exe$") || Has(@"(^|\\)jvm\.dll$")) return "Java";
             if (Has(@"(^|\\)lua(jit)?[\d.]*\.dll$")) return "Lua";
             return null;
+        }
+
+        /// <summary>Where an Electron program keeps its code, relative to the program's folder (ScriptRuntime, PATCHED APPS).</summary>
+        public const string ElectronAsarRel = @"resources\app.asar";
+
+        /// <summary>
+        /// The app.asar of an Electron program in this folder (ScriptRuntime's "Electron" test on disk), or null. A folder of that name
+        /// counts too: client mods put their loader there and keep the original archive as _app.asar.
+        /// </summary>
+        public static string ElectronAsar(string exeDir)
+        {
+            if (string.IsNullOrEmpty(exeDir)) return null;
+            try
+            {
+                var p = System.IO.Path.Combine(exeDir, ElectronAsarRel);
+                return System.IO.File.Exists(p) || System.IO.Directory.Exists(p) ? p : null;
+            }
+            catch { return null; }
         }
 
         /// <summary>Files that hold a runtime's script code (compiled or packed): what a launcher really runs.</summary>
@@ -738,6 +756,16 @@ namespace Spor
         /// <summary>A file whose signature was revoked or that was changed after signing (a patched or infected signed file).</summary>
         public const string InvalidSignatureFlag = "!invalid-signature";
 
+        /// <summary>
+        /// Discord's index.js (Discord, PTB, Canary, Development; three module layouts): token stealers patch it so the theft runs
+        /// with every start of Discord. A clean one is the single line module.exports = require('./core.asar'); (PATCHED APPS).
+        /// </summary>
+        public static readonly Regex DiscordIndex =
+            new Regex(@"\\DISCORD[^\\]*\\APP-[^\\]+\\MODULES\\DISCORD_DESKTOP_CORE[^\\]*\\(DISCORD_DESKTOP_CORE\\)?INDEX\.JS$", O);
+
+        /// <summary>A chat or wallet app whose code was changed after install (PATCHED APPS).</summary>
+        public const string PatchedAppFlag = "!patched-app";
+
         /// <summary>Hint: downloaded from a host under a cheap TLD malware campaigns favour (HostNames.AbusedTlds).</summary>
         public const string AbusedTldFlag = "!abused-tld";
 
@@ -793,6 +821,7 @@ namespace Spor
             "!unpacked-extension = browser extension loaded unpacked or from the command line, not from a store (patched wallet extensions are loaded so)",
             "!hidden-task = scheduled task set to hidden (not one of Windows') that runs a program outside trusted locations or not validly signed",
             "!invalid-signature = file changed after signing or with a revoked signature (a patched or infected signed file)",
+            "!patched-app = Discord's index.js holds more than its one core.asar line (a known client mod's one loader line is listed without the flag), or an Electron app's app.asar does not match the program's ASAR integrity resource or shows two signs of a change after install: stealers patch apps so the theft survives their removal",
             "!outside-driver-folders = driver loaded from outside System32\\drivers and the DriverStore",
             "!suspicious = command that downloads or runs code",
             "!webdav-payload = program or script in the WebDAV client cache or run from a WebDAV share (ClickFix with net use, rundll32 or regsvr32)",

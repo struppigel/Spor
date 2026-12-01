@@ -25,7 +25,7 @@ namespace Spor.Modules
         static readonly Regex Task = new Regex(@"^\\WINDOWS\\(SYSTEM32\\)?TASKS\\[^\\]+$", O);
         static readonly Regex TmpRoot = new Regex(@"^\\(PROGRAMDATA|USERS\\[^\\]+\\APPDATA\\(ROAMING|LOCAL))\\[^\\]+\.TMP$", O);   // .tmp files directly in these folders
         static readonly Regex Installer = new Regex(@"^\\WINDOWS\\INSTALLER\\[^\\]+\.(MSI|MSP)$", O);
-        static readonly Regex Inject = new Regex(@"\\DISCORD[^\\]*\\APP-[^\\]+\\MODULES\\DISCORD_DESKTOP_CORE[^\\]*\\(DISCORD_DESKTOP_CORE\\)?INDEX\.JS$", O);   // stealers patch this file
+        static readonly Regex Inject = Rules.DiscordIndex;   // stealers patch this file
         static readonly Regex Vol = new Regex(@"^\\VOLUME\{[0-9a-f]+-([0-9a-f]{8})\}(.*)$", O);
         static readonly Regex VolPrefix = new Regex(@"^\\VOLUME\{[^}]+\}", O);
         // harmless loaded files (whitelist), each with a condition that keeps the attack it could hide visible

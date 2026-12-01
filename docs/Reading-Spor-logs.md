@@ -118,6 +118,7 @@ Not every source means that a file ran. A file that Windows only *recorded* is n
 | `ISO` | VHDMP log | disk image (ISO, IMG, VHD) **mounted** |
 | `ARC` | WinRAR and 7-Zip history | archive opened or extracted |
 | `DRP` | DROP FOLDERS sweep | a **loader project folder exists**, found by its files alone (no other evidence needed); the time is when the folder was created |
+| `PAT` | PATCHED APPS sweep | **an app's code was changed**: Discord's `index.js` or an Electron app's `app.asar`, found by the file alone; the time is when the file was modified |
 | `INS` | Uninstall keys, Windows Installer log | software **installed, updated or removed** |
 | `AUT` `SVC` `TSK` `STA` `DRV` | Run keys, services, tasks, Startup folder, drivers | **persistence** created or changed |
 | `DEF` `LOG` `USR` | Defender, event logs, accounts | detections, setting changes, cleared logs, account changes |
@@ -173,6 +174,7 @@ When a copied file was seen by another source too, there is no `[SC]` line at th
 | `!defender-exclusion` | Defender exclusion added or changed | **Ask the user.** Malware adds exclusions for its folder, but many power users add their own, e.g. for Downloads or project folders. |
 | `!not-removed` | Defender could not remove a detection | High |
 | `!log-cleared` | an event log was cleared | High, anti-forensics |
+| `!patched-app` | Discord's `index.js` holds more than its one `core.asar` line, or an Electron app's `app.asar` does not match the program's integrity resource or shows two signs of a change after install | **High.** A token or wallet stealer patched the app so the theft goes on after the stealer is gone. Read the `content:` and `urls:` lines, reinstall the app (delete its folder), and have the user change the account's password and sign out all sessions; for a wallet, move the funds to a new wallet. |
 | `!webdav-payload` | a program or script fetched from or run from a WebDAV share (`\\host@SSL\DavWWWRoot\...`, or in the WebDAV client cache) | High, typical for **ClickFix** with `net use`, `rundll32` or `regsvr32`: the payload is never in Downloads |
 | `!hidden-account` | account hidden from the sign-in screen | High, backdoor account |
 | `!com-hijack` | a per-user COM registration overrides the machine one (COM handler of a scheduled task) | High |
@@ -324,6 +326,12 @@ PavinLoader project folders that Spor found by sweeping Windows cache and system
 
 Folders created within seconds of each other are **one group**: every member has a `group:` line naming the first folder. Remove **every** folder of the group, together with the tasks that start the `.wsf` and the MSI app that dropped them (SOFTWARE, `!msi-script-action`). Folders listed with `created N s after ...` and no flag were only created at the same time: look before you remove them.
 
+### PATCHED APPS
+Chat and wallet apps whose code was changed, found **without any other evidence**: a patched app runs nothing new, so no other source names it.
+
+- **Discord index.js**: a clean one is the single line `module.exports = require('./core.asar');`. A patched one has `!patched-app`, its start on the `content:` line and the web addresses in it on `urls:` (a POST to `127.0.0.1` means a local stealer collects the data). Every `app-*` version folder is checked: stealers patch the old ones too. BetterDiscord's one loader line is listed without a flag.
+- **Electron apps (app.asar)**: an archive that does not match the program's integrity resource is changed for sure. Without that resource Spor counts signs (modified long after the program or the last install, a `resources\app` folder, new `.node` files, the original kept as `_app.asar`); two are `!patched-app`, one is listed without a flag (a repair can make one; an app that updates only its archive itself gets both time signs, so check its updater before reporting). `wallet app` in the details marks Exodus, Atomic and other wallets.
+
 ### FILES and AMCACHE FILES
 Three lines per file: the hash, signature status and signer; `file:` with md5, size, the created and modified times in the PC's **local** time (like FRST, so you can compare the two logs) and the SHA1 that Amcache recorded; `version:` with the version information and the certificate thumbprint. If the Amcache SHA1 differs from the file now, the file was replaced after Windows recorded it.
 With the whitelist on, FILES leaves out validly signed files that no line above shows and counts them in a `(Hidden: …)` comment; `-nowhitelist` lists them all.
@@ -344,6 +352,7 @@ Expect these and don't report them as malware without more evidence:
 - `!reset-config` for the hooks a recent "Reset this PC" or reinstall wrote (`C:\Windows\Panther\unattend.xml`)
 - `!custom-root` for an antivirus web shield (Avast, AVG, Kaspersky, ESET), Fiddler or a developer's local certificate (mkcert)
 - `!dev-mode` for developers; an unpacked extension they made themselves
+- PATCHED APPS lines without a flag: BetterDiscord, Vencord or Equicord (a client mod the user installed), or one sign on an Electron app after a repair or reinstall
 - Disk images mounted by virtual machines (WSL, Docker, Hyper-V)
 - Defender detections of files that the user analyses on purpose, e.g. if they are malware researchers or use security tools
 - Games and tools that ship a script runtime (Ren'Py and Python games, Electron apps, Java tools) with `script runtime` in the timeline, without `!runtime-loader`. Electron apps validly signed by a well-known publisher (resources/publishers.txt) are never checked; other Electron apps are, like the other runtimes, because a lot of malware is Electron-based.

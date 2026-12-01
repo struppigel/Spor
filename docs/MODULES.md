@@ -32,6 +32,7 @@ A profile is a set of modules. In the window, choose it in the "Profile" list (t
 | `network`     | NETWORK                      | SRUM, connections, DNS cache                                            |
 | `accounts`    | ACCOUNTS                     | local accounts, Security log                                            |
 | `drops`       | DROP FOLDERS                 | file system: Windows cache folders of every profile, LocalAppData vendor folders |
+| `patched`     | PATCHED APPS                 | file system: Discord's `index.js`, Electron apps' `app.asar` and their program's ASAR integrity resource |
 | `usb`         | USB DRIVES                   | drive contents, autorun.inf, shortcuts, Explorer settings, MountPoints2, USBSTOR, setupapi.dev.log, Partition/Diagnostic and Kernel-PnP events, Recent shortcuts |
 
 ## prefetch
@@ -141,6 +142,15 @@ A sweep that needs no evidence. PavinLoader drops identical **project folders** 
 
 Hidden and system items are read, reparse points are not entered. Matches get `!known-malware` (family PavinLoader). Matches created within 10 seconds of each other are one group, and two more kinds of folder join it: folders of the sweep with at least 4 of its file names (one of them a developer, script or program file), and folders in `AppData\Local`, `Roaming` and `LocalLow` (4 levels, not `Packages`) created within 10 seconds of a match, which finds copies outside the swept folders. Every member but the first has a `group:` line naming the first. Programs, scripts and `.resx` files are on `entry:` lines and in FILES; LOLBin copies among them get `!lolbin-copy`. Matches, folders with the same names and time-found folders that hold a developer, script or program file go to SUMMARY (and to the timeline as `DRP` when created in the time window); other time-found folders (a browser cache of the same seconds) are listed in the section only. Nothing is hidden by the whitelist.
 
+## patched
+
+A sweep that needs no evidence. Token and wallet stealers patch Electron apps so the theft runs with every start of the app and survives the stealer's removal; a patched app never runs anything new, so no other source names it.
+
+- **Discord index.js.** `AppData\Local\Discord*\app-*\modules\discord_desktop_core*\(discord_desktop_core\)index.js` of every profile (Discord, PTB, Canary, Development). A clean one is the single line `module.exports = require('./core.asar');` (only spaces, tabs and line breaks around it: a no-break or zero-width space is "more"). Anything more is `!patched-app`, with the first 200 characters on a `content:` line and the web addresses in it on `urls:` lines (their hosts go to Autodetect). The clean line and one loader line of a known client mod (BetterDiscord's `betterdiscord.asar` in the profile's Roaming folder) is listed without a flag. Clean files are only counted.
+- **Electron apps.** Every `resources\app.asar` in `AppData\Local\*\` (and Squirrel's `app-*` folders below it), `AppData\Local\Programs\*\`, Program Files `*\` and `*\*\`, and next to every program on the timeline; no exception for well-known publishers (Discord, Slack and the wallets are the targets). When the program (the folder's biggest `.exe`) has an ASAR integrity resource (`INTEGRITY` / `ELECTRONASAR`, written by electron-builder and Electron Forge), the SHA256 of the archive's JSON header must match it, whatever Electron's integrity fuse says; a mismatch is `!patched-app`. Otherwise the signs of a change after install count: the archive modified more than 10 minutes after the program or after the last install (the Uninstall key's write time, the version folder's and the program's creation), a `resources\app` folder next to it (Electron loads it first), new `.node` files in `app.asar.unpacked`, the original kept as `_app.asar` (or `app.orig.asar`, `app.asar.bak`), `app.asar` a folder. Two signs are `!patched-app`, one is listed without a flag. The signs count with a matching integrity resource too: it covers only the header. An app that updates only its `app.asar` itself gets both time signs. A known client mod (Vencord, Equicord: the original kept and a loader that only requires the mod's `patcher.js` in the profile's Roaming folder; BetterDiscord's file must be there too) is listed without a flag, unless two signs remain that the mod does not explain (a `resources\app` folder, new `.node` files).
+
+A flagged file gets `!patched-app` on all its timeline lines (a prefetch `loaded:` line too). Times are the files' modification times (`PAT` on the timeline when in the time window, else straight into SUMMARY). Nothing is hidden by the whitelist.
+
 ## usb
 
 Not in the default profile; run it with the `usb` or `all` profile. For USB worms, which hide the user's files in a hidden folder (often named with a no-break space or another invisible character) and put a shortcut with a folder icon in their place.
@@ -205,6 +215,7 @@ What each flag means: LOG-FORMAT.md. Flags from the file name are set wherever a
 | `!unpacked-extension`, `!dev-mode` | `downloads` (Browser extensions) |
 | `!drop-group` | `drops` |
 | `!invalid-signature` | every module, when a file's signature is checked (the `[Signature]` SUMMARY lines) |
+| `!patched-app` | `patched` |
 | `!interpreter-outside` | `persistence`, `processes` |
 | `!abused-tld` (hint) | `downloads` |
 | `!root-program` (hint) | `usb` |

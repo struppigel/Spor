@@ -19,6 +19,8 @@ namespace Spor.Tests
         string pdb;
         byte[] overlay = new byte[0];
         bool dll, cert;
+        (string Type, string Name, byte[] Data)? resource;
+        bool corruptResource;
 
         public PeBuilder(bool is64 = false) { this.is64 = is64; }
 
@@ -30,6 +32,10 @@ namespace Spor.Tests
         public PeBuilder Overlay(byte[] bytes) { overlay = bytes; return this; }
         public PeBuilder Dll() { dll = true; return this; }
         public PeBuilder WithCertificate() { cert = true; return this; }
+        /// <summary>One resource (type and name: a string, or "#10" for a numeric ID) with language 1033.</summary>
+        public PeBuilder Resource(string type, string name, byte[] data) { resource = (type, name, data); return this; }
+        /// <summary>The type directory's offset points past the resource directory.</summary>
+        public PeBuilder CorruptResource() { corruptResource = true; return this; }
 
         // section content, addressed by RVA
         readonly List<byte> sec = new List<byte>();
@@ -87,6 +93,30 @@ namespace Spor.Tests
                         }
                     }
             }
+            uint resRva = 0, resSize = 0;
+            if (resource is var r && r.HasValue)
+            {
+                // the type (root), name and language directories (16 + one 8-byte entry each) at 0, 24 and 48, the data entry at 72,
+                // the name strings, the data
+                while (sec.Count % 4 != 0) sec.Add(0);
+                resRva = Reserve(3 * 24 + 16);
+                uint Rel(uint rva) => rva - resRva;
+                uint NameField(string n) => n.StartsWith("#") ? uint.Parse(n.Substring(1)) : 0x80000000 | Rel(Add(Utf16(n)));
+                bool IsId(string n) => n.StartsWith("#");
+                uint typeField = NameField(r.Value.Type), nameField = NameField(r.Value.Name);
+                while (sec.Count % 4 != 0) sec.Add(0);
+                uint dataRva = Add(r.Value.Data);
+                void Dir(uint at, bool id, uint field, uint target)
+                {
+                    Put16(at + 12, (ushort)(id ? 0 : 1)); Put16(at + 14, (ushort)(id ? 1 : 0));
+                    Put(at + 16, field); Put(at + 20, target);
+                }
+                Dir(resRva, IsId(r.Value.Type), typeField, 0x80000000 | (corruptResource ? 0x7FFF0u : 24u));
+                Dir(resRva + 24, IsId(r.Value.Name), nameField, 0x80000000 | 48u);
+                Dir(resRva + 48, true, 1033, 72u);   // a language entry points at the data entry (no high bit)
+                Put(resRva + 72, dataRva); Put(resRva + 76, (uint)r.Value.Data.Length);
+                resSize = Rva - resRva;
+            }
             byte[] rsds = null;
             if (pdb != null)
             {
@@ -118,6 +148,7 @@ namespace Spor.Tests
             O32(is64 ? 108 : 92, 16);
             O32(dd + 0 * 8, expRva); O32(dd + 0 * 8 + 4, expSize);
             O32(dd + 1 * 8, impRva); O32(dd + 1 * 8 + 4, impSize);
+            O32(dd + 2 * 8, resRva); O32(dd + 2 * 8 + 4, resSize);
             if (pdb != null) { O32(dd + 6 * 8, dbgRva); O32(dd + 6 * 8 + 4, 28); }
             O32(dd + 13 * 8, delRva); O32(dd + 13 * 8 + 4, delSize);
             long certAt = SectionRaw + sec.Count + overlay.Length;
@@ -135,5 +166,12 @@ namespace Spor.Tests
         }
 
         public PeInfo Parse() => Pe.Parse(new MemoryStream(Build()));
+
+        static byte[] Utf16(string s)
+        {
+            var b = new List<byte>(BitConverter.GetBytes((ushort)s.Length));
+            b.AddRange(Encoding.Unicode.GetBytes(s));
+            return b.ToArray();
+        }
     }
 }
