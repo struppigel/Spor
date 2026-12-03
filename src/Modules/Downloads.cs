@@ -84,7 +84,7 @@ namespace Spor.Modules
                     }
                     catch (Exception e) { c.Err.Add($"extensions {browser} ({f}): {e.Message}"); }
                 }
-            t.WriteTo(c.Out, "none");
+            t.WriteTo(c.Out);
             if (nwApps > 0) c.Out.Comment($"Hidden: {Util.Plural(nwApps, "NW.js app", "NW.js apps")} (a folder with package.json and no manifest.json, run from the command line: games, not extensions); -nowhitelist lists them.");
         }
 

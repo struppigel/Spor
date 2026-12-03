@@ -28,9 +28,9 @@ namespace Spor.Modules
 
         // command interpreters, download/execute patterns, URLs, WebDAV/public-IP UNC paths, captcha/verification text; ClickFix
         // through finger.exe (CrashFix), nslookup (DNS), cmdkey + a share, net use / pushd / explorer to a share, a System32 program
-        // copied out to run under another name
+        // copied out to run under another name, App-V's SyncAppvPublishingServer.vbs running PowerShell (Amatera, 2026)
         internal static readonly Regex Sus = new Regex(Rules.FingerAt + "|" + Rules.CmdkeyAdd + "|" + Rules.CopyOut + "|" + ShareOut + "|" +
-            @"\bnslookup(\.exe)?""?\s|powershell|pwsh|mshta|curl|wget|bitsadmin|certutil|msiexec|rundll32|regsvr32|wscript|cscript|conhost|forfiles|cmd(\.exe)?[""' ]+/[ck]|\b(iwr|irm|iex)\b|invoke-(webrequest|restmethod|expression)|downloadstring|downloadfile|frombase64|\s-e(nc|ncodedcommand)?\s+[a-z0-9+/=]{20}|https?://(?!(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?:[:/]|$))|\\\\[^\\\s]+@(ssl|\d+)|davwwwroot|\\\\(?!(10|127)\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)\d{1,3}(\.\d{1,3}){3}\\|captcha|verif|robot|human|ray id|cloudflare|(\w\^){3,}", Util.RX);
+            @"\bnslookup(\.exe)?""?\s|powershell|pwsh|mshta|curl|wget|bitsadmin|certutil|msiexec|rundll32|regsvr32|wscript|cscript|conhost|forfiles|syncappvpublishingserver|cmd(\.exe)?[""' ]+/[ck]|\b(iwr|irm|iex)\b|invoke-(webrequest|restmethod|expression)|downloadstring|downloadfile|frombase64|\s-e(nc|ncodedcommand)?\s+[a-z0-9+/=]{20}|https?://(?!(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?:[:/]|$))|\\\\[^\\\s]+@(ssl|\d+)|davwwwroot|\\\\(?!(10|127)\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)\d{1,3}(\.\d{1,3}){3}\\|captcha|verif|robot|human|ray id|cloudflare|(\w\^){3,}", Util.RX);
 
         // a Windows tool typed alone opens it and runs nothing ("powershell" in Win+R or the address bar); a ClickFix paste always has more.
         // With a folder only Windows' own (a powershell.exe typed from AppData is a planted program)
