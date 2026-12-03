@@ -96,6 +96,8 @@ The timeline has one `INS` line per install: a Windows Installer event is left o
 ## persistence
 
 Run keys, services, scheduled tasks, Startup folders and WMI subscriptions, each with the time it was created or changed.
+TypeLib registrations that run a scriptlet, a URL or a script, or a per-user one that overrides the machine one (`!typelib-hijack`); per-user ones written in the time window are listed, older ones counted.
+PowerShell profiles (every one is listed; `!ps-profile` when a line downloads or runs code or starts a file in a drop location). A hypervisor launcher outside Windows and Program Files started by a Run value, service or task gets `!hidden-vm`.
 Also service installs (System event 7045) and the Task Scheduler events, which still show deleted tasks.
 Programs outside Windows and Program Files are checked for DLL side-loading like in `files`; the DLLs are listed as `module:` lines under the entry, flagged `!sideload`.
 Hidden from the task list (`-nowhitelist` lists them, the comment counts them): Microsoft tasks that run trusted programs; tasks whose every action runs a program validly signed by one well-known publisher (`resources/publishers.txt`) in Windows, Program Files or ProgramData, with harmless arguments and no side-loaded DLL; the Windows tasks `Location\Notifications` and `UpdateOrchestrator\USO_UxBroker` when their System32 program is gone (removed by feature updates); and `Security\Pwdless\IntelligentPwdlessTask`, which only SYSTEM can read; the Windows tasks `SMB\UninstallSMB1ClientTask` and `...ServerTask` when they run System32's PowerShell with exactly their script in System32 (scope `script-task`).
@@ -109,6 +111,7 @@ Programs running now that run from outside Windows and Program Files (or from a 
 
 Defender detections, actions, setting changes like exclusions or real-time protection turned off, and tamper protection events.
 Files that Defender looked up in the cloud (MPLog), the current exclusions, and cleared event logs.
+`HideExclusionsFromLocalAdmins` set gets `!hidden-exclusions`; a `System32\CodeIntegrity\SiPolicy.p7b` (a WDAC policy, not Windows' own `.cip` files) is listed, with `!app-control-policy` when new or hidden.
 A detection's command line that Defender also recorded cut short is listed once, whole. A detection of a miner's command line and a process exclusion of a miner program get `!miner`. Files under a broad path exclusion (a drive, `Users`, a profile, `Windows`, `Program Files`, `ProgramData`) do not get `!in-defender-exclusion`; a comment counts such exclusions. A self-signed root named like Windows' own gets `!fake-root`.
 
 ## clickfix
@@ -231,7 +234,8 @@ What each flag means: LOG-FORMAT.md. Flags from the file name are set wherever a
 | `!injection-host` | `prefetch`, `processes` |
 | `!kept-despite-warning` | `downloads` |
 | `!from-web`, `!msi-script-action` | `software` |
-| `!com-hijack` | `persistence` |
+| `!com-hijack`, `!typelib-hijack`, `!ps-profile`, `!hidden-vm` | `persistence` |
+| `!hidden-exclusions`, `!app-control-policy` | `defender` |
 | `!defender-off`, `!defender-exclusion`, `!not-removed`, `!log-cleared` | `defender` |
 | `!suspicious` | `clickfix`, `persistence`, `processes` |
 | `!webdav-payload` | `clickfix` (WebDAV client cache), every module from a path on a WebDAV share |

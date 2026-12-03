@@ -39,8 +39,285 @@ namespace Spor.Modules
             Services();
             Tasks();
             Startup();
+            TypeLibs();
+            PsProfiles();
             Wmi();
             Hooks();
+        }
+
+        // ---------------- TypeLib hijacking ----------------
+
+        /// <summary>A type library path that runs code: a scriptlet, a URL or a script runs whenever a program loads the library.</summary>
+        public const string TypeLibFlag = "!typelib-hijack";
+
+        static readonly Regex ScriptTarget = new Regex(@"\.(sct|wsc|js|jse|vbs|vbe|wsf|ps1|hta)$", Util.RX);
+        static readonly Regex UrlTarget = new Regex(@"^(https?|ftp)://|^\\\\", Util.RX);
+
+        /// <summary>
+        /// (pure) The file a TypeLib win32/win64 value points to: without a "script:" prefix, without the resource index of a type
+        /// library inside a program ("x.dll\2"), environment variables expanded. A URL stays as it is.
+        /// </summary>
+        internal static string TypeLibTarget(string value)
+        {
+            var v = (value ?? "").Trim().Trim('"');
+            v = Regex.Replace(v, @"^script:", "", Util.RX).Trim().Trim('"');
+            if (UrlTarget.IsMatch(v)) return v;
+            v = Regex.Replace(v, @"\\\d+$", "");
+            try { v = Environment.ExpandEnvironmentVariables(v); } catch { }
+            return v;
+        }
+
+        /// <summary>
+        /// (pure) Why a TypeLib value is a hijack (empty: none): a "script:" moniker, a URL or network path, a script as the
+        /// library, a per-user entry that overrides the machine's with another file.
+        /// </summary>
+        internal static List<string> TypeLibReasons(string value, bool perUser, bool overridesMachine)
+        {
+            var r = new List<string>();
+            var v = (value ?? "").Trim().Trim('"');
+            var target = TypeLibTarget(v);
+            if (Regex.IsMatch(v, @"^script:", Util.RX)) r.Add("script: moniker (runs a scriptlet)");
+            if (UrlTarget.IsMatch(target)) r.Add("a URL or network path");
+            else if (ScriptTarget.IsMatch(target)) r.Add("a script, not a type library");
+            // not: a per-user library in AppData by itself (per-user apps such as Zoom register theirs there)
+            if (perUser && overridesMachine) r.Add("per-user entry overrides the machine one");
+            return r;
+        }
+
+        /// <summary>
+        /// TypeLib registrations ({GUID}\version\lcid\win32|win64) with a reason (TypeLibReasons), and per-user ones written in the
+        /// time window (per-user COM wins over the machine's); older per-user ones without a reason are counted. CPU-Z / HWMonitor (2026) set IScriptControl's library to
+        /// script:...\x.sct, so every program that uses it runs the scriptlet. The library file gets the flag on all its lines.
+        /// </summary>
+        void TypeLibs()
+        {
+            c.Out.Sub("TypeLib registrations: a script or URL, a per-user override, per-user ones written in the time window",
+                      "time = key last changed; target: = the type library file (a scriptlet with script:)");
+            var t = new Table("@changed", "[kind", "<flags", "*key");
+            var machine = new Dictionary<string, string>(Util.IC);
+            void Walk(RegistryKey root, string rootName, string path, Action<string, string, string, DateTime?> found)
+            {
+                using (var tl = root.OpenSubKey(path))
+                {
+                    if (tl == null) return;
+                    foreach (var guid in tl.GetSubKeyNames())
+                        try
+                        {
+                            using (var g = tl.OpenSubKey(guid))
+                                foreach (var ver in g?.GetSubKeyNames() ?? new string[0])
+                                    using (var vk = g.OpenSubKey(ver))
+                                        foreach (var lcid in vk?.GetSubKeyNames() ?? new string[0])
+                                        {
+                                            if (!Regex.IsMatch(lcid, @"^[0-9a-f]+$", Util.RX)) continue;   // FLAGS, HELPDIR
+                                            using (var lk = vk.OpenSubKey(lcid))
+                                                foreach (var plat in new[] { "win32", "win64" })
+                                                    using (var pk = lk?.OpenSubKey(plat))
+                                                    {
+                                                        var v = Convert.ToString(pk?.GetValue(""));
+                                                        if (string.IsNullOrEmpty(v)) continue;
+                                                        var rel = $@"{guid}\{ver}\{lcid}\{plat}";
+                                                        found(rel, $@"{rootName}\{path}\{rel}", v, Native.LastWrite(pk));
+                                                    }
+                                        }
+                        }
+                        catch (Exception e) when (e is System.Security.SecurityException || e is UnauthorizedAccessException) { }
+                        // a key an installer deletes during the walk ("marked for deletion"): only this library is lost
+                        catch (Exception e) { c.Err.Add($@"TypeLib {rootName}\{path}\{guid}: {e.Message}"); }
+                }
+            }
+            var rows = new List<(DateTime? T, string Key, string Value, List<string> Why)>();
+            try
+            {
+                Walk(Registry.LocalMachine, "HKLM", @"SOFTWARE\Classes\TypeLib", (rel, key, v, when) =>
+                {
+                    machine[rel] = v;
+                    var why = TypeLibReasons(v, false, false);
+                    if (why.Count > 0) rows.Add((when, key, v, why));
+                });
+            }
+            catch (Exception e) { c.Err.Add("TypeLib HKLM: " + e.Message); }
+            foreach (var h in c.Hives)
+                try
+                {
+                    Walk(h.Root, "HKU\\" + h.User, @"Software\Classes\TypeLib", (rel, key, v, when) =>
+                        rows.Add((when, key, v, TypeLibReasons(v, true, machine.TryGetValue(rel, out var m) && !m.Equals(v, StringComparison.OrdinalIgnoreCase)))));
+                }
+                catch (Exception e) { c.Err.Add("TypeLib " + h.User + ": " + e.Message); }
+            // per-user entries without a reason: listed when written in the time window, else counted
+            int older = rows.Count(r => r.Why.Count == 0 && !(r.T >= c.Since));
+            if (older > 0) c.Out.Comment($"{Util.Plural(older, "per-user TypeLib entry", "per-user TypeLib entries")} without a reason, older than the time window, not listed (per-user apps register their own)");
+            foreach (var r in rows.Where(r => r.Why.Count > 0 || r.T >= c.Since).OrderBy(r => r.T))
+            {
+                var target = TypeLibTarget(r.Value);
+                var fl = r.Why.Count > 0 ? new List<string> { TypeLibFlag } : new List<string>();
+                bool file = Rules.DrivePath.IsMatch(target);
+                var tf = file ? c.F(target) : (Path: Rules.Fix(target), Status: "-");
+                var shown = Log.Item(tf.Path, tf.Status);
+                // the key on the line (it names HKLM or the user), the file on target: with the flags, so its own line rates it
+                t.Add(Log.T(r.T), "typelib", Rules.FlagCol(fl), Rules.Fix(r.Key));
+                var asWritten = Rules.Fix(r.Value.Trim().Trim('"')) == Rules.Fix(target) ? null : "as written " + Rules.Fix(Util.Clip(r.Value, 200));
+                t.More("target", Log.Item(tf.Path, tf.Status, asWritten, Rules.FlagCol(fl)));
+                if (r.Why.Count > 0) t.More("why", string.Join("; ", r.Why));
+                c.Observe("registry", r.Key, r.T);
+                if (file) { c.Observe("path", target, r.T); c.Relate(r.Key, target); }
+                c.Event(r.T, "AUT", null, text: $"TypeLib {Rules.Fix(r.Key)} changed: {Util.Clip(Rules.Fix(target), 120)}", flags: fl.Count > 0 ? fl : null);
+                if (fl.Count > 0)
+                {
+                    if (file) c.MarkPath(target, TypeLibFlag);
+                    c.Find(r.T, $"TypeLib {Rules.Fix(r.Key)} = {shown}", string.Join("; ", r.Why), fl);
+                }
+            }
+            t.WriteTo(c.Out, "none");
+        }
+
+        // ---------------- PowerShell profiles ----------------
+
+        /// <summary>A PowerShell profile (runs at every PowerShell start) that downloads or runs code, or starts a file outside trusted locations.</summary>
+        public const string PsProfileFlag = "!ps-profile";
+
+        static readonly string[] ProfileNames = { "profile.ps1", "Microsoft.PowerShell_profile.ps1", "Microsoft.PowerShellISE_profile.ps1", "Microsoft.VSCode_profile.ps1" };
+
+        /// <summary>
+        /// Prompt, shell and CLI tools whose own init or completion output a profile pipes into Invoke-Expression (oh-my-posh, starship,
+        /// zoxide, conda's hook, gh / uv completion, ...): the usual developer profile. Their names are also no file a profile "starts".
+        /// </summary>
+        const string ProfileTools = "oh-my-posh|starship|zoxide|fnm|mise|atuin|thefuck|direnv|pyenv|volta|conda|mamba|micromamba|gh|uv|rustup|kubectl|helm|winget|scoop|chezmoi|dotnet|deno|bun|pnpm|npm|az|op|jj";
+
+        static readonly Regex ToolOutput = new Regex(
+            @"\b(" + ProfileTools + @")(\.exe)?[""']?(\s+[^\s|;]+){0,6}?\s+[""']?(init|env|hook|activate|completions?|generate-shell-completion|shell\.powershell|--completion)\b", Util.RX);
+
+        static readonly Regex KnownTool = new Regex(@"^(" + ProfileTools + @")\.exe$", Util.RX);
+
+        /// <summary>Invoke-Expression of a tool's output: "... | Out-String | ?{$_} | Invoke-Expression", "Invoke-Expression (&amp;tool init ...)".</summary>
+        static readonly Regex IexOfOutput = new Regex(
+            @"\|\s*(out-string\s*\|\s*)?(\?\s*\{\s*\$_\s*\}\s*\|\s*)?(invoke-expression|iex)\b|\b(invoke-expression|iex)\s*(?=\()", Util.RX);
+
+        static readonly Regex Fetches = new Regex(@"https?://|\.download(string|file|data)|frombase64|net\.webclient|\b(irm|iwr)\b|invoke-(webrequest|restmethod)", Util.RX);
+
+        /// <summary>A statement that starts a program or script: the call operators, Start-Process, a script host, or a path itself.</summary>
+        static readonly Regex RunVerb = new Regex(
+            @"^[\s({]*(&|\.(?=\s)|start-process\b|saps\b|start\b|invoke-item\b|ii\b|(cmd|wscript|cscript|mshta|rundll32|regsvr32|powershell|pwsh)(\.exe)?\b|[""']?[a-z]:\\)", Util.RX);
+
+        static readonly Regex RunsExt = new Regex(@"\.(exe|dll|scr|com|pif|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|hta|sct|py|pyw|jar)$", Util.RX);
+
+        /// <summary>Profile lines are matched up to this length, blanks runs collapsed (the shared regexes backtrack on huge padded lines).</summary>
+        const int ProfileLineMax = 2048;
+
+        static string ProfileLine(string raw)
+        {
+            var l = Regex.Replace((raw ?? "").Trim(), @"\s{2,}", " ");
+            return l.Length > ProfileLineMax ? l.Substring(0, ProfileLineMax) : l;
+        }
+
+        /// <summary>
+        /// (pure) The files a profile statement starts (a call operator, Start-Process, a script host or a bare path) that lie in a drop
+        /// location or a random-looking folder outside Windows and Program Files; not a known CLI tool (conda.exe in a profile folder).
+        /// </summary>
+        internal static List<string> ProfileStarts(string statement)
+        {
+            var found = new List<string>();
+            if (!RunVerb.IsMatch(statement ?? "")) return found;
+            foreach (Match m in Rules.ArgPath.Matches(statement))
+            {
+                var p = m.Groups[1].Value.Trim().Trim('\'', '"');
+                try { p = Environment.ExpandEnvironmentVariables(p); } catch { }
+                if (!Rules.DrivePath.IsMatch(p) || !RunsExt.IsMatch(p) || Rules.InTrustedLocation(p) || KnownTool.IsMatch(Util.Leaf(p))) continue;
+                if (Rules.DropLocation(p) || Names.RandomFolder(p)) found.Add(p);
+            }
+            return found;
+        }
+
+        /// <summary>
+        /// (pure) The indexes of profile lines with a statement that downloads or runs code (Rules.PsSus) or starts a file in a drop
+        /// location (ProfileStarts). A known tool's init or completion piped into Invoke-Expression is no reason, unless the statement
+        /// also downloads; statements after it on the same line are checked on their own. Comments skipped.
+        /// </summary>
+        internal static List<int> ProfileHits(IList<string> lines)
+        {
+            var hits = new List<int>();
+            for (int i = 0; i < lines.Count; i++)
+            {
+                var l = ProfileLine(lines[i]);
+                if (l.Length == 0 || l.StartsWith("#")) continue;
+                foreach (var part in l.Split(';'))
+                {
+                    var s = part;
+                    if (ToolOutput.IsMatch(s) && !Fetches.IsMatch(s)) s = IexOfOutput.Replace(s, " ");
+                    if (Rules.PsSus.IsMatch(s) || ProfileStarts(s).Count > 0) { hits.Add(i); break; }
+                }
+            }
+            return hits;
+        }
+
+        /// <summary>The folders PowerShell reads profiles from: each user's Documents (also OneDrive's, any language), $PSHOME of Windows PowerShell and PowerShell 7.</summary>
+        IEnumerable<string> ProfileDirs()
+        {
+            foreach (var p in c.Profiles)
+            {
+                foreach (var sub in new[] { "WindowsPowerShell", "PowerShell" }) yield return Path.Combine(p.Path, "Documents", sub);
+                IEnumerable<string> docs;
+                try { docs = Directory.EnumerateDirectories(p.Path, "OneDrive*").SelectMany(o => { try { return Directory.EnumerateDirectories(o).ToList(); } catch { return new List<string>(); } }).ToList(); }
+                catch { docs = Enumerable.Empty<string>(); }
+                foreach (var d in docs)
+                    foreach (var sub in new[] { "WindowsPowerShell", "PowerShell" }) yield return Path.Combine(d, sub);
+            }
+            yield return Path.Combine(c.WinDir, @"System32\WindowsPowerShell\v1.0");
+            yield return Path.Combine(c.WinDir, @"SysWOW64\WindowsPowerShell\v1.0");
+            var pf = Path.Combine(Ctx.Env("ProgramFiles") ?? @"C:\Program Files", "PowerShell");
+            IEnumerable<string> vers;
+            try { vers = Directory.Exists(pf) ? Directory.EnumerateDirectories(pf).ToList() : Enumerable.Empty<string>(); } catch { vers = Enumerable.Empty<string>(); }
+            foreach (var v in vers) yield return v;
+        }
+
+        /// <summary>
+        /// PowerShell profiles: code in them runs at every PowerShell start (the CPU-Z / HWMonitor sample of 2026 persisted so, MITRE
+        /// T1546.013). Every profile is listed; !ps-profile when a line downloads or runs code or starts a file outside trusted
+        /// locations. The files it names are listed in FILES and, when flagged, carry the flag on their lines.
+        /// </summary>
+        void PsProfiles()
+        {
+            c.Out.Sub("PowerShell profiles (run at every PowerShell start)", "time = file last changed; command: = lines that download or run code or start a file");
+            var t = new Table("@changed", "[kind", "!status", "<flags", "*file");
+            var seen = new HashSet<string>(Util.IC);
+            foreach (var dir in ProfileDirs())
+                foreach (var name in ProfileNames)
+                {
+                    var f = Path.Combine(dir, name);
+                    try
+                    {
+                        if (!seen.Add(f) || !File.Exists(f)) continue;
+                        var fi = new FileInfo(f);
+                        // a OneDrive file that is only in the cloud: reading it downloads it or blocks
+                        if (Util.Placeholder(fi)) { t.Add(Log.T(fi.LastWriteTimeUtc), "ps-profile", "-", "-", Rules.Fix(f)); t.More("info", "cloud placeholder, not read"); continue; }
+                        var (text, tooBig) = ReadHook(f);
+                        var lines = text.Split('\n').Select(l => l.TrimEnd('\r')).ToList();
+                        var hits = ProfileHits(lines);
+                        var fl = hits.Count > 0 ? new List<string> { PsProfileFlag } : new List<string>();
+                        var st = c.F(f);
+                        t.Add(Log.T(fi.LastWriteTimeUtc), "ps-profile", st.Status, Rules.FlagCol(fl), st.Path);
+                        var cmds = hits.Select(i => Rules.Fix(Util.Cut(Util.Clip(lines[i]), 200))).Distinct().ToList();
+                        foreach (var cmd in cmds.Take(5)) t.More("command", cmd);
+                        if (cmds.Count > 5) t.More("info", $"+{cmds.Count - 5} more lines like these");
+                        if (tooBig) t.More("info", $"larger than {ResetHooks.MaxText / 1024 / 1024} MB (padded?): only its start was read");
+                        c.Observe("path", f, fi.LastWriteTimeUtc);
+                        foreach (var l in ResetHooks.Commands(text).Take(200))
+                            c.Observe("cmd", ProfileLine(l), fi.LastWriteTimeUtc, $"PowerShell profile {f}: {Rules.Fix(Util.Cut(Util.Clip(l), 200))}");
+                        // the files the flagged lines start (not every path they name: Test-Path, Set-Alias): in FILES, with the flag on their lines
+                        foreach (var i in hits)
+                            foreach (var part in ProfileLine(lines[i]).Split(';'))
+                                foreach (var p in ProfileStarts(part))
+                                {
+                                    if (!File.Exists(p)) continue;
+                                    c.F(p); c.Relate(f, p); c.MarkPath(p, PsProfileFlag);
+                                }
+                        c.Event(fi.LastWriteTimeUtc, "AUT", f, "PowerShell profile changed", flags: fl.Count > 0 ? fl : null);
+                        if (fl.Count > 0)
+                            c.Find(fi.LastWriteTimeUtc, "PowerShell profile " + c.File(f), $"{Util.Plural(hits.Count, "line", "lines")} that run code",
+                                   fl, cmds.Take(5).Select(x => ("command", x)).ToList());
+                    }
+                    catch (Exception e) { c.Err.Add("PowerShell profile " + f + ": " + e.Message); }
+                }
+            t.WriteTo(c.Out, "none");
         }
 
         // ---------------- Reset and setup hooks ----------------
@@ -310,6 +587,7 @@ namespace Spor.Modules
             }
             if (c.SystemName(real) != null && !fl.Contains(Rules.SystemNameFlag)) fl.Add(Rules.SystemNameFlag);
             if (Rules.Miner(prog, cmd) && !fl.Contains(Rules.MinerFlag)) fl.Add(Rules.MinerFlag);
+            if (Rules.HiddenVm(prog) && !fl.Contains(Rules.HiddenVmFlag)) fl.Add(Rules.HiddenVmFlag);
             return Rules.DrivePath.IsMatch(prog) ? c.File(prog) : Rules.Fix(prog);
         }
 

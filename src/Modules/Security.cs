@@ -196,6 +196,7 @@ namespace Spor.Modules
             Events();
             MpLog();
             Exclusions();
+            AppControlPolicy();
             Cleared();
             Roots();
             SettingsPages();
@@ -498,12 +499,79 @@ namespace Spor.Modules
                 catch (UnauthorizedAccessException) { denied = true; }
                 catch (System.Security.SecurityException) { denied = true; }
             }
+            // exclusions hidden from administrators by policy (Spor still reads them from the registry): on a home PC a sign of tampering
+            foreach (var key in HideExclusionKeys)
+                try
+                {
+                    using (var k = Registry.LocalMachine.OpenSubKey(key))
+                    {
+                        if (k == null || Convert.ToInt32(k.GetValue("HideExclusionsFromLocalAdmins") ?? 0) != 1) continue;
+                        var t = Native.LastWrite(k);
+                        var hfl = new List<string> { HiddenExclusionsFlag };
+                        // FRST's shape of a registry value ("<key>: [<value>] <data>"): FenrisHub links the two logs' lines
+                        var item = $@"HKLM\{key}: [HideExclusionsFromLocalAdmins] 1";
+                        xt.Add(Log.T(t), "setting", Rules.FlagCol(hfl), item);
+                        c.Observe("registry", $@"HKLM\{key}\HideExclusionsFromLocalAdmins", t);
+                        c.Event(t, "DEF", null, text: "Defender exclusions hidden from administrators: " + item, flags: hfl);
+                        c.Find(t, "Defender exclusions hidden from administrators", item, hfl);
+                    }
+                }
+                catch (Exception e) when (e is UnauthorizedAccessException || e is System.Security.SecurityException) { }
+                catch (Exception e) { c.Err.Add("HideExclusionsFromLocalAdmins: " + e.Message); }
             xt.WriteTo(c.Out, denied ? "the exclusion list is hidden from administrators on this Windows version (see the 5007 events above)" : null);
             if (broadExclusions > 0)
                 c.Out.Comment($"{Util.Plural(broadExclusions, "path exclusion covers", "path exclusions cover")} a drive, Users, a profile, Windows, Program Files or ProgramData: their files do not get {InExclusionFlag}.");
         }
 
         int broadExclusions;
+
+        public const string HiddenExclusionsFlag = "!hidden-exclusions";
+
+        /// <summary>Where HideExclusionsFromLocalAdmins is set: Group Policy, Intune / local settings.</summary>
+        static readonly string[] HideExclusionKeys =
+        {
+            @"SOFTWARE\Policies\Microsoft\Windows Defender", @"SOFTWARE\Policies\Microsoft\Windows Defender\Exclusions",
+            @"SOFTWARE\Microsoft\Windows Defender", @"SOFTWARE\Microsoft\Windows Defender\Exclusions",
+        };
+
+        // ---------------- Application control policy ----------------
+
+        public const string AppControlFlag = "!app-control-policy";
+
+        /// <summary>
+        /// (pure) The flag of SiPolicy.p7b: created or changed in the time window, or hidden (the WDAC tools that block security
+        /// software at boot write it hidden and timestomped); else none (listed only).
+        /// </summary>
+        internal static string AppControl(DateTime created, DateTime changed, bool hidden, DateTime since) =>
+            created >= since || changed >= since || hidden ? AppControlFlag : null;
+
+        /// <summary>
+        /// System32\CodeIntegrity\SiPolicy.p7b: the single-policy file of Windows Defender Application Control. Windows 11 keeps its
+        /// own policies as .cip files in CiPolicies\Active and updates them, a home PC has no SiPolicy.p7b; attackers (Krueger,
+        /// DreamDemon) write one that keeps the antivirus' drivers and services from loading.
+        /// </summary>
+        void AppControlPolicy()
+        {
+            var f = Path.Combine(c.WinDir, @"System32\CodeIntegrity\SiPolicy.p7b");
+            c.Out.Sub("Application control policy (SiPolicy.p7b)", "a Code Integrity policy can keep security software from loading; Windows' own policies are .cip files");
+            var t = new Table("@changed", "created", "<flags", "*file", "=details");
+            try
+            {
+                var fi = new FileInfo(f);
+                if (fi.Exists)
+                {
+                    bool hidden = (fi.Attributes & FileAttributes.Hidden) != 0;
+                    var flag = AppControl(fi.CreationTimeUtc, fi.LastWriteTimeUtc, hidden, c.Since);
+                    var fl = flag != null ? new List<string> { flag } : new List<string>();
+                    var details = $"{fi.Length} bytes; attributes {fi.Attributes}";
+                    t.Add(Log.T(fi.LastWriteTimeUtc), Log.T(fi.CreationTimeUtc), Rules.FlagCol(fl), c.File(f), details);
+                    c.Event(fi.CreationTimeUtc, "DEF", f, "Code Integrity policy file created", flags: fl.Count > 0 ? fl : null);
+                    if (fl.Count > 0) c.Find(fi.LastWriteTimeUtc, "Code Integrity policy " + c.File(f), details, fl);
+                }
+            }
+            catch (Exception e) { c.Err.Add(f + ": " + e.Message); }
+            t.WriteTo(c.Out, "none");
+        }
 
         void Cleared()
         {

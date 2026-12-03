@@ -175,6 +175,18 @@ namespace Spor
         /// <summary>(pure) A cryptominer: a program of a well-known miner, or a command line with a mining pool (!miner).</summary>
         public static bool Miner(string program, string commandLine) => MinerName.IsMatch((program ?? "").Trim().Trim('"')) || MinerArgs.IsMatch(commandLine ?? "");
 
+        /// <summary>A hypervisor's launcher started by persistence from outside Windows and Program Files: a hidden VM (QEMU, VirtualBox, VMware).</summary>
+        public const string HiddenVmFlag = "!hidden-vm";
+
+        static readonly Regex Hypervisor = new Regex(@"\\(QEMU-SYSTEM-[\w-]+|VBOXHEADLESS|VMRUN)\.EXE$", O);
+
+        /// <summary>(pure) A hypervisor launcher (qemu-system-x86_64.exe, VBoxHeadless.exe, vmrun.exe) outside Windows and Program Files.</summary>
+        public static bool HiddenVm(string program)
+        {
+            var p = (program ?? "").Trim().Trim('"');
+            return DrivePath.IsMatch(p) && Hypervisor.IsMatch(p) && !InTrustedLocation(p);
+        }
+
         public const string SystemNameFlag = "!system-name";
 
         /// <summary>Windows' own processes that no other program ships under the same name (malware names its copy so: RuntimeBroker.exe).</summary>
@@ -355,6 +367,8 @@ namespace Spor
                                       @"(%(temp|tmp|appdata|localappdata|public|userprofile|programdata)%|[a-z]:\\(users|programdata)\\)";
         // nslookup whose answer (a TXT or Name record from the attacker's DNS server) is run
         const string NslookupRun = @"\bnslookup(\.exe)?""?\s.*\|\s*(cmd|iex|invoke-expression|powershell|pwsh)\b";
+        // App-V's signed SyncAppvPublishingServer runs the PowerShell after "n;" (ClickFix pastes it into Win+R: Amatera, 2026)
+        const string AppvProxy = @"\bsyncappvpublishingserver(\.vbs|\.exe)?[""']?\s+[""']?n\s*;";
 
         /// <summary>
         /// PowerShell and command text that downloads or runs code, and common obfuscation (backticks in words, 'a'+'b', [char] codes,
@@ -362,7 +376,7 @@ namespace Spor
         /// and the ClickFix commands without PowerShell (finger user@host, cmdkey /add, a System32 program copied out, nslookup | cmd).
         /// The ClickFix module reads the PowerShell history with it; persistence (Run values, tasks, services) the arguments.
         /// </summary>
-        public static readonly Regex PsSus = new Regex(FingerAt + "|" + CmdkeyAdd + "|" + CopyOut + "|" + NslookupRun + "|" + @"(?<![|(])\b(iex|irm|iwr)\b(?![|)])|invoke-(webrequest|restmethod)|invoke-expression(?!\s+(""[^""$`(]*""|'[^'$`(]*')\s*$)|\.download(string|file|data)\s*\(|frombase64string\s*\(|net\.webclient|start-bitstransfer\s|\bbitsadmin(\.exe)?\s+/|certutil(\.exe)?\s.*-urlcache|certutil(\.exe)?\s.*-addstore\s.*\broot\b|\bmshta(\.exe)?\s+\S|(add|set)-mppreference|(curl|wget)(\.exe)?\s.*https?://(?!(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?:[:/]|$))|(^|\s)[/\p{Pd}]e[a-z]{0,13}\s+['""]?[a-z0-9+/=]{20}|(^|\s)[/\p{Pd}]w[a-z]{0,10}\s+h[a-z]*\b|\w`\w[^`]*\w`\w|['""][^'""\s]{1,8}['""]\s*\+\s*['""][^'""\s]{1,8}['""]|(\[char\]\s*(0x)?[0-9a-f]+.*){3}|\[\s*-1\s*\.\.\s*-?\d|\b(gcm|get-command|gal|get-alias)\s+[^\s|;]*\*|\$(env:\w+|pshome|shellid)\s*\[\s*\d|\$verbosepreference\.tostring\(\)\s*\[|\$executioncontext\.invokecommand|\[scriptblock\]::create|[a-z0-9+/]{100,}", O);
+        public static readonly Regex PsSus = new Regex(FingerAt + "|" + CmdkeyAdd + "|" + CopyOut + "|" + NslookupRun + "|" + AppvProxy + "|" + @"(?<![|(])\b(iex|irm|iwr)\b(?![|)])|invoke-(webrequest|restmethod)|invoke-expression(?!\s+(""[^""$`(]*""|'[^'$`(]*')\s*$)|\.download(string|file|data)\s*\(|frombase64string\s*\(|net\.webclient|start-bitstransfer\s|\bbitsadmin(\.exe)?\s+/|certutil(\.exe)?\s.*-urlcache|certutil(\.exe)?\s.*-addstore\s.*\broot\b|\bmshta(\.exe)?\s+\S|(add|set)-mppreference|(curl|wget)(\.exe)?\s.*https?://(?!(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?:[:/]|$))|(^|\s)[/\p{Pd}]e[a-z]{0,13}\s+['""]?[a-z0-9+/=]{20}|(^|\s)[/\p{Pd}]w[a-z]{0,10}\s+h[a-z]*\b|\w`\w[^`]*\w`\w|['""][^'""\s]{1,8}['""]\s*\+\s*['""][^'""\s]{1,8}['""]|(\[char\]\s*(0x)?[0-9a-f]+.*){3}|\[\s*-1\s*\.\.\s*-?\d|\b(gcm|get-command|gal|get-alias)\s+[^\s|;]*\*|\$(env:\w+|pshome|shellid)\s*\[\s*\d|\$verbosepreference\.tostring\(\)\s*\[|\$executioncontext\.invokecommand|\[scriptblock\]::create|[a-z0-9+/]{100,}", O);
 
         /// <summary>
         /// Arguments that make a trusted program untrusted: a file outside Windows/Program Files (or in Windows\Temp, Tasks, ...),
@@ -456,7 +470,7 @@ namespace Spor
         /// A drive path in arguments (group 1): up to a quote, a comma, the next option, a blank after a program or script name
         /// ("C:\x\a.exe arg1": the program, not its arguments) or the end.
         /// </summary>
-        static readonly Regex ArgPath = new Regex(
+        internal static readonly Regex ArgPath = new Regex(
             @"(?<![\w])([a-z]:\\[^""<>|*?\r\n]+?)(?=""|,|\s+[-/]|\s*$|(?<=\.(?:exe|com|scr|pif|cpl|dll|msi|bat|cmd|ps1|vbs|vbe|js|jse|wsf|hta|py|pyw|jar))\s)",
             RegexOptions.IgnoreCase);
 
@@ -863,7 +877,12 @@ namespace Spor
             "!fake-windows-task = scheduled task under \\Microsoft\\ or with Microsoft as its author that runs a program without a valid signature",
             "!system-name = program named like one of Windows' own processes (RuntimeBroker.exe, svchost.exe, ...) outside Windows' folders, without a valid signature",
             "!miner = cryptominer: a command line with a mining pool (stratum://, --algo with --url/-o, --donate-level) or a well-known miner program (xmrig, wildrig, ...), running, persisted, excluded from Defender or caught by it",
-            "!fake-root = self-signed root certificate named like one of Windows' own (\"Microsoft Windows\") that is not one of them: made to sign malware so it looks like Windows"
+            "!fake-root = self-signed root certificate named like one of Windows' own (\"Microsoft Windows\") that is not one of them: made to sign malware so it looks like Windows",
+            "!typelib-hijack = a COM type library registered as a scriptlet (script:), a URL or a script, or a per-user entry that overrides the machine one: every program that uses the library runs it; the file gets the flag on all its lines",
+            "!ps-profile = PowerShell profile (runs at every PowerShell start) with a line that downloads or runs code or starts a file in a drop location or random-looking folder; the files it starts get the flag too",
+            "!hidden-vm = persistence starts a hypervisor (qemu-system-*, VBoxHeadless, vmrun) from outside Windows and Program Files: attackers run their tools in a small VM the antivirus cannot see",
+            "!hidden-exclusions = Defender's HideExclusionsFromLocalAdmins is set: exclusions are hidden from administrators (a sign of tampering on a home PC)",
+            "!app-control-policy = a Code Integrity policy file (System32\\CodeIntegrity\\SiPolicy.p7b) created or changed in the time window, or hidden: such a policy can stop security software from loading (WDAC abuse)"
         };
     }
 }

@@ -120,7 +120,7 @@ Not every source means that a file ran. A file that Windows only *recorded* is n
 | `DRP` | DROP FOLDERS sweep | a **loader project folder exists**, found by its files alone (no other evidence needed); the time is when the folder was created |
 | `PAT` | PATCHED APPS sweep | **an app's code was changed**: Discord's `index.js` or an Electron app's `app.asar`, found by the file alone; the time is when the file was modified |
 | `INS` | Uninstall keys, Windows Installer log | software **installed, updated or removed** |
-| `AUT` `SVC` `TSK` `STA` `DRV` | Run keys, services, tasks, Startup folder, drivers | **persistence** created or changed |
+| `AUT` `SVC` `TSK` `STA` `DRV` | Run keys (also TypeLib entries, PowerShell profiles), services, tasks, Startup folder, drivers | **persistence** created or changed |
 | `DEF` `LOG` `USR` | Defender, event logs, accounts | detections, setting changes, cleared logs, account changes |
 | `CAM` `MIC` | capability store | webcam or microphone used, and until when |
 | `RUN` `ADR` `PSH` `DAV` | Run dialog, address bar, PowerShell history, WebDAV and network shares | commands that were typed or pasted (ClickFix) |
@@ -178,6 +178,11 @@ When a copied file was seen by another source too, there is no `[SC]` line at th
 | `!webdav-payload` | a program or script fetched from or run from a WebDAV share (`\\host@SSL\DavWWWRoot\...`, or in the WebDAV client cache) | High, typical for **ClickFix** with `net use`, `rundll32` or `regsvr32`: the payload is never in Downloads |
 | `!hidden-account` | account hidden from the sign-in screen | High, backdoor account |
 | `!com-hijack` | a per-user COM registration overrides the machine one (COM handler of a scheduled task) | High |
+| `!typelib-hijack` | a COM type library registered as a scriptlet (`script:`), a URL or a script, or a per-user one over the machine one | High |
+| `!ps-profile` | a PowerShell profile downloads or runs code, or starts a file in a drop location | High |
+| `!hidden-vm` | persistence starts QEMU, VirtualBox or VMware headless from outside Program Files | High |
+| `!hidden-exclusions` | Defender exclusions hidden from administrators by policy | Medium: rare on home PCs, ask whether the PC is managed |
+| `!app-control-policy` | a WDAC policy file (`SiPolicy.p7b`) new or hidden: it can stop security software from loading | High |
 | `!unsigned`, `!outside-driver-folders` | driver (or auto-start service program) without a valid signature, or a driver loaded from an unusual folder | High for drivers (rootkits). A well-known publisher's validly signed driver outside the driver folders (anti-cheat, VPN) has no SUMMARY line since 0.8.1. |
 | `!from-web` | a Store or MSIX app was installed from a web page (App Installer link) | High, this is a known way to deliver malware. Check the source URL and the signer. |
 | `!log-syntax-in-name` | the path contains ` => ` or text like `[gone]` | High, the name was made to mislead someone who reads the log |

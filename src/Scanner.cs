@@ -78,7 +78,7 @@ namespace Spor
             ("ISO", "disk image mounted"),
             ("ARC", "archive tool used"),
             ("INS", "software installed, updated or removed"),
-            ("AUT", "Run key changed"),
+            ("AUT", "Run key, TypeLib entry or PowerShell profile changed"),
             ("SVC", "service installed or changed"),
             ("TSK", "scheduled task created, changed or deleted"),
             ("STA", "Startup folder item created"),

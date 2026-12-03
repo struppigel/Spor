@@ -146,6 +146,9 @@ namespace Spor
 
         const FileAttributes SkipFile = (FileAttributes)(0x1000 | 0x40000 | 0x400000);   // offline / cloud placeholders: reading starts a download or blocks
 
+        /// <summary>An offline or cloud-only file (OneDrive placeholder): reading it starts a download or blocks.</summary>
+        public static bool Placeholder(FileInfo fi) => (fi.Attributes & SkipFile) != 0;
+
         /// <summary>
         /// Files matching the patterns (filtered by Windows, fast), up to depth folder levels below dir.
         /// Does not follow junctions/symlinks, skips cloud placeholders and Store app "Packages" folders.
