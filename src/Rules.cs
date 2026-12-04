@@ -845,9 +845,10 @@ namespace Spor
         /// <summary>
         /// Discord's index.js (Discord, PTB, Canary, Development; three module layouts): token stealers patch it so the theft runs
         /// with every start of Discord. A clean one is the single line module.exports = require('./core.asar'); (PATCHED APPS).
+        /// Version folders: app-* (LocalAppData, Squirrel installs) and 0.0.309 (RoamingAppData, older installs and their leftovers).
         /// </summary>
         public static readonly Regex DiscordIndex =
-            new Regex(@"\\DISCORD[^\\]*\\APP-[^\\]+\\MODULES\\DISCORD_DESKTOP_CORE[^\\]*\\(DISCORD_DESKTOP_CORE\\)?INDEX\.JS$", O);
+            new Regex(@"\\DISCORD[^\\]*\\(APP-[^\\]+|\d+(\.\d+)+)\\MODULES\\DISCORD_DESKTOP_CORE[^\\]*\\(DISCORD_DESKTOP_CORE\\)?INDEX\.JS$", O);
 
         /// <summary>A chat or wallet app whose code was changed after install (PATCHED APPS).</summary>
         public const string PatchedAppFlag = "!patched-app";

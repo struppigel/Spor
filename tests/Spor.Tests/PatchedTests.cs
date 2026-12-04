@@ -154,5 +154,58 @@ namespace Spor.Tests
             }
             finally { try { Directory.Delete(root, true); } catch { } }
         }
+
+        [Fact]
+        public void IndexFilesFindsTheRoamingLayoutOfOlderInstalls()
+        {
+            var root = Path.Combine(Path.GetTempPath(), "spor_patched_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            try
+            {
+                string Make(string rel) { var p = Path.Combine(root, rel); Directory.CreateDirectory(Path.GetDirectoryName(p)); File.WriteAllText(p, Clean); return p; }
+                var a = Make(@"discord\0.0.309\modules\discord_desktop_core\index.js");
+                var b = Make(@"discordptb\0.0.59\modules\discord_desktop_core\index.js");
+                var d = Make(@"discordcanary\0.0.283\modules\discord_desktop_core\index.js");
+                var e = Make(@"discordcanary\1.0.40\modules\discord_desktop_core-1\discord_desktop_core\index.js");
+                Make(@"discord\Local Storage\modules\discord_desktop_core\index.js");   // not a version folder
+                Make(@"discord\0.0.309\modules\discord_voice\index.js");                // another module
+                Make(@"discord\v0.0.309\modules\discord_desktop_core\index.js");        // not a version
+                var found = Patched.IndexFiles(root);
+                Assert.Equal(new[] { a, d, e, b }.OrderBy(x => x, StringComparer.OrdinalIgnoreCase), found.OrderBy(x => x, StringComparer.OrdinalIgnoreCase));
+            }
+            finally { try { Directory.Delete(root, true); } catch { } }
+        }
+
+        [Fact]
+        public void TheSweepFindsTheRoamingFilesOfAProfile()
+        {
+            var profile = Path.Combine(Path.GetTempPath(), "spor_patched_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            try
+            {
+                string Make(string rel) { var p = Path.Combine(profile, rel); Directory.CreateDirectory(Path.GetDirectoryName(p)); File.WriteAllText(p, Clean); return p; }
+                var want = new[]
+                {
+                    Make(@"AppData\Roaming\discord\0.0.309\modules\discord_desktop_core\index.js"),
+                    Make(@"AppData\Roaming\discordcanary\0.0.283\modules\discord_desktop_core\index.js"),
+                    Make(@"AppData\Roaming\discordptb\0.0.59\modules\discord_desktop_core\index.js"),
+                };
+                var found = Patched.IndexRoots.SelectMany(r => Patched.IndexFiles(Path.Combine(profile, r))).ToList();
+                Assert.Equal(want.OrderBy(x => x, StringComparer.OrdinalIgnoreCase), found.OrderBy(x => x, StringComparer.OrdinalIgnoreCase));
+            }
+            finally { try { Directory.Delete(profile, true); } catch { } }
+        }
+
+        [Fact]
+        public void IndexRootsAreLocalAndRoaming() =>
+            Assert.Equal(new[] { @"AppData\Local", @"AppData\Roaming" }, Patched.IndexRoots);
+
+        [Theory]
+        [InlineData(@"C:\Users\anna\AppData\Local\Discord\app-1.0.9270\modules\discord_desktop_core-1\discord_desktop_core\index.js", true)]
+        [InlineData(@"C:\Users\anna\AppData\Roaming\discord\0.0.309\modules\discord_desktop_core\index.js", true)]
+        [InlineData(@"C:\Users\anna\AppData\Roaming\discordcanary\0.0.283\modules\discord_desktop_core\index.js", true)]
+        [InlineData(@"C:\Users\anna\AppData\Roaming\discordptb\0.0.59\modules\discord_desktop_core\index.js", true)]
+        [InlineData(@"C:\Users\anna\AppData\Roaming\discord\Local Storage\modules\discord_desktop_core\index.js", false)]
+        [InlineData(@"C:\Users\anna\AppData\Roaming\discord\0.0.309\modules\discord_voice\index.js", false)]
+        public void DiscordIndexKnowsBothVersionFolders(string path, bool match) =>
+            Assert.Equal(match, Spor.Rules.DiscordIndex.IsMatch(path));
     }
 }

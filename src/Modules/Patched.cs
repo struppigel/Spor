@@ -50,15 +50,22 @@ namespace Spor.Modules
 
         static readonly Regex DiscordFolder = new Regex(@"^Discord(PTB|Canary|Development)?$", Util.RX);
 
+        /// <summary>A Discord version folder: app-1.0.9270 (LocalAppData) or 0.0.309 (RoamingAppData, older installs).</summary>
+        static readonly Regex VersionFolder = new Regex(@"^(app-.+|\d+(\.\d+)+)$", Util.RX);
+
+        /// <summary>Where Discord keeps its modules, below a profile: LocalAppData (app-*) and RoamingAppData (older installs: 0.0.309).</summary>
+        internal static readonly string[] IndexRoots = { @"AppData\Local", @"AppData\Roaming" };
+
         /// <summary>
-        /// (reads folder listings only) The Discord index.js files below one LocalAppData folder, in the layouts Rules.DiscordIndex knows:
-        /// Discord*\app-*\modules\discord_desktop_core*\discord_desktop_core\index.js and Discord*\app-*\modules\discord_desktop_core*\index.js.
+        /// (reads folder listings only) The Discord index.js files below one LocalAppData or RoamingAppData folder, in the layouts
+        /// Rules.DiscordIndex knows: Discord*\{app-*|0.0.309}\modules\discord_desktop_core*\discord_desktop_core\index.js and
+        /// Discord*\{app-*|0.0.309}\modules\discord_desktop_core*\index.js.
         /// </summary>
-        internal static List<string> IndexFiles(string localAppData, int max = MaxIndexFiles)
+        internal static List<string> IndexFiles(string root, int max = MaxIndexFiles)
         {
             var res = new List<string>();
-            foreach (var d in Dirs(localAppData).Where(d => DiscordFolder.IsMatch(Util.Leaf(d))))
-                foreach (var app in Dirs(d).Where(a => Util.Leaf(a).StartsWith("app-", StringComparison.OrdinalIgnoreCase)))
+            foreach (var d in Dirs(root).Where(d => DiscordFolder.IsMatch(Util.Leaf(d))))
+                foreach (var app in Dirs(d).Where(a => VersionFolder.IsMatch(Util.Leaf(a))))
                     foreach (var m in Dirs(Path.Combine(app, "modules")).Where(m => Util.Leaf(m).StartsWith("discord_desktop_core", StringComparison.OrdinalIgnoreCase)))
                         foreach (var f in new[] { Path.Combine(m, "discord_desktop_core", "index.js"), Path.Combine(m, "index.js") })
                         {
@@ -174,7 +181,8 @@ namespace Spor.Modules
             var listed = new List<(string Path, IndexCheck Check, string Text, bool Cut, FileInfo Info)>();
             foreach (var p in c.Profiles)
             {
-                var files = IndexFiles(Path.Combine(p.Path, @"AppData\Local"), MaxIndexFiles - total);
+                var files = new List<string>();
+                foreach (var r in IndexRoots) files.AddRange(IndexFiles(Path.Combine(p.Path, r), MaxIndexFiles - total - files.Count));
                 if (files.Count > 0) profiles++;
                 foreach (var f in files)
                 {

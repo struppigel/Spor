@@ -337,7 +337,7 @@ Folders created within seconds of each other are **one group**: every member has
 ### PATCHED APPS
 Chat and wallet apps whose code was changed, found **without any other evidence**: a patched app runs nothing new, so no other source names it.
 
-- **Discord index.js**: a clean one is the single line `module.exports = require('./core.asar');`. A patched one has `!patched-app`, its start on the `content:` line and the web addresses in it on `urls:` (a POST to `127.0.0.1` means a local stealer collects the data). Every `app-*` version folder is checked: stealers patch the old ones too. BetterDiscord's one loader line is listed without a flag.
+- **Discord index.js**: a clean one is the single line `module.exports = require('./core.asar');`. A patched one has `!patched-app`, its start on the `content:` line and the web addresses in it on `urls:` (a POST to `127.0.0.1` means a local stealer collects the data). Every `app-*` version folder is checked (and the `AppData\Roaming\discord*\0.0.xxx` ones of older installs): stealers patch the old ones too. BetterDiscord's one loader line is listed without a flag.
 - **Electron apps (app.asar)**: an archive that does not match the program's integrity resource is changed for sure. Without that resource Spor counts signs (modified long after the program or the last install, a `resources\app` folder, new `.node` files, the original kept as `_app.asar`); two are `!patched-app`, one is listed without a flag (a repair can make one; an app that updates only its archive itself gets both time signs, so check its updater before reporting). `wallet app` in the details marks Exodus, Atomic and other wallets.
 
 ### FILES and AMCACHE FILES
