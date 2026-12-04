@@ -101,8 +101,9 @@ namespace Spor.Modules
                 {
                     extra.Add(Rules.InterpreterOutsideFlag);
                     c.MarkPath(path, Rules.InterpreterOutsideFlag);   // its other timeline lines (SRUM, PCA, network) too
+                    Why.Add(path, Rules.InterpreterOutsideFlag, Rules.InterpreterOutsideReason);
                 }
-                if (c.SystemName(path) != null) extra.Add(Rules.SystemNameFlag);   // RuntimeBroker.exe in C:\Recovery\OEM
+                if (c.PosesAs(path) != null) extra.Add(Rules.PosesAsFlag);   // RuntimeBroker.exe in C:\Recovery\OEM, islass.exe by "Micronsoft"
                 if (Rules.Miner(path, p.CommandLine)) extra.Add(Rules.MinerFlag);   // --algo ... --url stratum://...
                 var hits = Sideload.For(c, path);
                 var flags = Rules.Flags(path).Concat(extra).Distinct().ToList();

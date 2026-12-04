@@ -81,7 +81,26 @@ namespace Spor
             var parts = (path ?? "").Replace('/', '\\').Split('\\');
             for (int i = 1; i < parts.Length - 1; i++)   // parts[0] is the drive, the last part the file
                 if (!Hex.IsMatch(parts[i]) && RandomScore(parts[i] + ".x") >= 3) return true;   // ".x": Base strips an extension, keep dots in the name
-            return false;
+            return PunctuationFolder(path) != null;
+        }
+
+        static readonly Regex Punctuation = new Regex(@"^[\W_]{1,3}$", Util.RX);
+
+        /// <summary>
+        /// (pure) A folder of the path named only with punctuation ("_", "-", "__"), where a dropper hides its program
+        /// (C:\ProgramData\Intel\_\UsbConfig.exe), or null. Not "." and "..", and not a user profile's own name (C:\Users\_\).
+        /// Counts as a random-looking folder (RandomFolder).
+        /// </summary>
+        public static string PunctuationFolder(string path)
+        {
+            var parts = (path ?? "").Replace('/', '\\').Split('\\');
+            for (int i = 1; i < parts.Length - 1; i++)
+            {
+                if (parts[i] == "." || parts[i] == "..") continue;
+                if (i == 2 && parts[1].Equals("Users", StringComparison.OrdinalIgnoreCase)) continue;
+                if (Punctuation.IsMatch(parts[i])) return parts[i];
+            }
+            return null;
         }
 
         public static bool IsLure(string name)

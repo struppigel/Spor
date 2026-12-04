@@ -1,0 +1,6 @@
+# Spor jump list AppIDs: names for jump lists of apps that set their own AppUserModelID (Store apps, browsers, Office).
+# Programs Spor saw (Prefetch, Amcache, BAM, ShimCache, services, processes) name their jump lists without this list: their
+# AppID is computed from the path (src/AppId.cs).
+# Spor.appids.txt next to Spor.exe replaces this list, e.g. Eric Zimmerman's AppIDs.txt (github.com/EricZimmerman/JumpList,
+# MIT license) saved under that name.
+# Format: appid|description per line; both may be in double quotes ("9B9CDC69C1C24E2B"|"Notepad 64-bit"). '#' lines are comments.

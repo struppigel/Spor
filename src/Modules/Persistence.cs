@@ -26,7 +26,8 @@ namespace Spor.Modules
         public const string HiddenTaskFlag = "!hidden-task";
 
         /// <summary>A scheduled task under \Microsoft\ or by Microsoft that runs a program without a valid signature.</summary>
-        public const string FakeWindowsTaskFlag = "!fake-windows-task";
+        public const string FakeWindowsTaskFlag = Rules.PosesAsFlag;
+        public const string FakeWindowsTaskReason = @"task under \Microsoft\ or with Microsoft as its author runs a program without a valid signature";
 
         /// <summary>(pure) A task that claims to be Microsoft's: in the \Microsoft\ folder or with Microsoft as its author.</summary>
         internal static bool PosesAsWindows(string name, string author) =>
@@ -48,7 +49,14 @@ namespace Spor.Modules
         // ---------------- TypeLib hijacking ----------------
 
         /// <summary>A type library path that runs code: a scriptlet, a URL or a script runs whenever a program loads the library.</summary>
-        public const string TypeLibFlag = "!typelib-hijack";
+        public const string TypeLibFlag = ComHijackFlag;
+
+        /// <summary>A per-user COM registration that overrides the machine one, or a TypeLib entry that runs code (reason in Why).</summary>
+        public const string ComHijackFlag = "!com-hijack";
+
+        /// <summary>(pure) The Why reason of a COM handler registered outside HKLM (where = the hive that registers it).</summary>
+        internal static string ComHijackReason(string clsid, string where) =>
+            $"COM handler {clsid} registered in {where}, which overrides the machine registration (COM hijacking)";
 
         static readonly Regex ScriptTarget = new Regex(@"\.(sct|wsc|js|jse|vbs|vbe|wsf|ps1|hta)$", Util.RX);
         static readonly Regex UrlTarget = new Regex(@"^(https?|ftp)://|^\\\\", Util.RX);
@@ -163,7 +171,7 @@ namespace Spor.Modules
                 c.Event(r.T, "AUT", null, text: $"TypeLib {Rules.Fix(r.Key)} changed: {Util.Clip(Rules.Fix(target), 120)}", flags: fl.Count > 0 ? fl : null);
                 if (fl.Count > 0)
                 {
-                    if (file) c.MarkPath(target, TypeLibFlag);
+                    if (file) { c.MarkPath(target, TypeLibFlag); Why.Add(target, TypeLibFlag, $"TypeLib {Rules.Fix(r.Key)}: {string.Join("; ", r.Why)}"); }
                     c.Find(r.T, $"TypeLib {Rules.Fix(r.Key)} = {shown}", string.Join("; ", r.Why), fl);
                 }
             }
@@ -579,29 +587,45 @@ namespace Spor.Modules
             {
                 fl.Add(Rules.InterpreterOutsideFlag);
                 c.MarkPath(real, Rules.InterpreterOutsideFlag);
+                Why.Add(real, Rules.InterpreterOutsideFlag, Rules.InterpreterOutsideReason);
             }
             if (Names.RenamedPersisted(c, real))
             {
                 fl.Add(Names.RenamedPersistedFlag);
                 c.MarkPath(real, Names.RenamedPersistedFlag);
             }
-            if (c.SystemName(real) != null && !fl.Contains(Rules.SystemNameFlag)) fl.Add(Rules.SystemNameFlag);
+            // named like (or close to) Windows' own processes, version information that poses as Microsoft, another vendor's folder
+            if (c.PosesAs(real) != null && !fl.Contains(Rules.PosesAsFlag)) fl.Add(Rules.PosesAsFlag);
             if (Rules.Miner(prog, cmd) && !fl.Contains(Rules.MinerFlag)) fl.Add(Rules.MinerFlag);
             if (Rules.HiddenVm(prog) && !fl.Contains(Rules.HiddenVmFlag)) fl.Add(Rules.HiddenVmFlag);
             return Rules.DrivePath.IsMatch(prog) ? c.File(prog) : Rules.Fix(prog);
         }
 
         /// <summary>
-        /// A driver outside System32\drivers and the DriverStore gets !outside-driver-folders (in `fl`). True when that flag is all there
-        /// is and a well-known publisher signed the driver validly (anti-cheat, VPN): listed, but no SUMMARY line.
+        /// A driver outside System32\drivers and the DriverStore gets !suspicious-driver (in `fl`, reason Rules.DriverOutside). True when
+        /// that is all there is (no other flag, not a random-looking or vulnerable driver) and a well-known publisher signed the driver
+        /// validly (anti-cheat, VPN): listed, but no SUMMARY line.
         /// </summary>
         bool DriverFlag(string kind, string prog, List<string> fl)
         {
             if (kind != "driver" || !Rules.DrivePath.IsMatch(prog ?? "") || Rules.DriverFolder.IsMatch(prog)) return false;
-            if (!fl.Contains("!outside-driver-folders")) fl.Add("!outside-driver-folders");
-            // quiet only in an install folder (Program Files, ProgramData), with no other flag (not a vulnerable driver): a signed driver
-            // from Temp or any other folder (C:\Only for\CH32\iqvw64.sys) stays a finding
-            return Rules.Whitelist && Rules.Strong(fl).All(x => x == "!outside-driver-folders") && Rules.InInstallFolder(prog) && c.ByTrustedSigner(prog);
+            if (!fl.Contains(Rules.SuspiciousDriverFlag)) fl.Add(Rules.SuspiciousDriverFlag);
+            Why.Add(prog, Rules.SuspiciousDriverFlag, Rules.DriverOutside);
+            // quiet only in an install folder (Program Files, ProgramData), with no other flag or reason (not a vulnerable or a
+            // random-named driver): a signed driver from Temp or any other folder (C:\Only for\CH32\iqvw64.sys) stays a finding
+            return Rules.Whitelist && Rules.Strong(fl).All(x => x == Rules.SuspiciousDriverFlag) && Rules.DriverFlags(prog, Rules.VulnerableDrivers).Count == 0
+                   && Rules.InInstallFolder(prog) && c.ByTrustedSigner(prog);
+        }
+
+        /// <summary>A program without a valid signature: !unsigned; for a driver !suspicious-driver with the reason Rules.DriverUnsigned.</summary>
+        static void Unsigned(string kind, string prog, List<string> fl)
+        {
+            if (kind == "driver")
+            {
+                if (!fl.Contains(Rules.SuspiciousDriverFlag)) fl.Add(Rules.SuspiciousDriverFlag);
+                Why.Add(prog, Rules.SuspiciousDriverFlag, Rules.DriverUnsigned);
+            }
+            else if (!fl.Contains("!unsigned")) fl.Add("!unsigned");
         }
 
         /// <summary>Program of a command as (path, status) for a table.</summary>
@@ -814,7 +838,10 @@ namespace Spor.Modules
 
         void Services()
         {
-            c.Out.Sub(Rules.Whitelist ? "Services and drivers outside trusted locations" : "Services and drivers", "time = when the service key was last changed");
+            // the whitelist hides programs in Windows / Program Files with a valid signature by anyone, unless a strong flag says more
+            // (!poses-as: ControlR as Program Files\Microsoft\MSCVC\islass.exe, signed by another company)
+            c.Out.Sub(Rules.Whitelist ? "Services and drivers, except programs in trusted locations with a valid signature (by anyone) and no flag" : "Services and drivers",
+                      "time = when the service key was last changed");
             var sv = new List<(DateTime? T, string[] F, List<(string Key, string Value)> More)>();
             try
             {
@@ -843,7 +870,7 @@ namespace Spor.Modules
                             bool quietDriver = DriverFlag(kind, prog, fl);
                             // before the row is written: the table and the SUMMARY show the same flags
                             bool unsignedAuto = !Trusted(prog) && start <= 2 && Ctx.BadSig(pf.Status);
-                            if (unsignedAuto && !fl.Contains("!unsigned")) fl.Add("!unsigned");
+                            if (unsignedAuto) Unsigned(kind, prog, fl);
                             // svchost-hosted: the DLL is what FRST lists and links; sub-line with its status (it is in FILES through ProgF)
                             var dllLine = cmd == dll ? Log.Item(pf.Path, pf.Status, null, Rules.FlagCol(fl)) : null;
                             var svMore = new List<(string Key, string Value)>();
@@ -906,11 +933,11 @@ namespace Spor.Modules
                 // a SUMMARY line only with a reason: a strong flag or a signature that does not hold ([gone] alone is none: a security
                 // product reinstalling its drivers again and again)
                 bool badSig = Ctx.BadSig(pf.Status) || (dllLine != null && Ctx.BadSig(dllLine));
-                if (!trusted && badSig && !fl.Contains("!unsigned")) fl.Add("!unsigned");
+                if (!trusted && badSig) Unsigned(kind, prog, fl);
                 // evidence (a strong flag, a signature that does not hold) or, else, context: a service the whitelist does not hide was
                 // installed (a security product reinstalling its drivers is one line with "+N more times" in the SUMMARY)
-                // a well-known publisher's driver in its install folder (quietDriver): context only, without !outside-driver-folders
-                var baseFl = quietDriver ? fl.Where(x => x != "!outside-driver-folders").ToList() : fl;
+                // a well-known publisher's driver in its install folder (quietDriver): context only, without !suspicious-driver
+                var baseFl = quietDriver ? fl.Where(x => x != Rules.SuspiciousDriverFlag).ToList() : fl;
                 var sumFl = (Rules.Strong(baseFl).Count > 0) || (!trusted && badSig) ? baseFl : baseFl.Concat(new[] { "!new-service" }).ToList();
                 c.Find(t, $"service installed: {Rules.Fix(name)}: {disp}" + (dllLine != null ? ", dll " + dllLine : ""), null, sumFl);
                 e.Dispose();
@@ -981,7 +1008,7 @@ namespace Spor.Modules
                         var (dll, where) = ComServer(ch.InnerText);
                         if (dll == null) { acts.Add(("", "COM handler " + ch.InnerText, new List<string>(), "COM handler " + ch.InnerText + " (not registered)", "-", "")); continue; }
                         var pf = ProgF(dll, out var prog, out var fl);
-                        if (where != "HKLM") fl.Add("!com-hijack");
+                        if (where != "HKLM") { fl.Add(ComHijackFlag); Why.Add(prog, ComHijackFlag, ComHijackReason(ch.InnerText, where)); }
                         acts.Add((prog, Log.Item(pf.Path, pf.Status) + " (COM handler " + ch.InnerText + ", " + where + ")", fl, pf.Path + " (COM handler, " + where + ")", pf.Status, ""));
                     }
                     // Autodetect sees every task, also the ones the whitelist hides
@@ -998,7 +1025,7 @@ namespace Spor.Modules
                     // an unregistered COM handler runs nothing (a per-user registration would have been found first)
                     bool Unregistered((string Prog, string Line, List<string> Fl, string Path, string Status, string Args) a) => a.Prog.Length == 0 && a.Path.EndsWith("(not registered)");
                     bool allTrusted = acts.Count > 0 && acts.All(a => Unregistered(a)
-                                                                     || (a.Prog.Length > 0 && Trusted(a.Prog, a.Args) && Rules.Strong(a.Fl).Count == 0 && !a.Fl.Contains("!com-hijack")));
+                                                                     || (a.Prog.Length > 0 && Trusted(a.Prog, a.Args) && Rules.Strong(a.Fl).Count == 0 && !a.Fl.Contains(ComHijackFlag)));
                     if (Rules.Whitelist && allTrusted && (ms || fi.CreationTimeUtc < c.Since || acts.All(Unregistered))) { hiddenTasks.Add(name); continue; }
                     // Windows' own tasks whose program a feature update removed (normal on 24H2 and later): by exact name and program
                     if (Rules.Whitelist && StaleTasks.TryGetValue(name, out var staleExe) && acts.Count == 1
@@ -1033,11 +1060,19 @@ namespace Spor.Modules
                     // the task's flags: those of every action (a second action can be the one that downloads code); a program that is
                     // not trusted and not validly signed: !unsigned; a hidden task (not Windows') that runs one not trusted: !hidden-task
                     var taskFl = acts.SelectMany(a => a.Fl).Distinct().ToList();
-                    if (ghost != null) taskFl.Add(TaskCache.GhostFlag);
+                    if (ghost != null) { taskFl.Add(TaskCache.GhostFlag); Why.Add(name, TaskCache.GhostFlag, ghost); }
                     // posing as Windows' own: under \Microsoft\ or by "Microsoft Corporation", but a program without a valid signature
-                    if (PosesAsWindows(name, author) && acts.Any(a => a.Prog.Length > 0 && Ctx.BadSig(a.Status))) taskFl.Add(FakeWindowsTaskFlag);
+                    if (PosesAsWindows(name, author) && acts.Any(a => a.Prog.Length > 0 && Ctx.BadSig(a.Status)))
+                    {
+                        taskFl.Add(FakeWindowsTaskFlag);
+                        Why.Add(name, FakeWindowsTaskFlag, FakeWindowsTaskReason);
+                    }
                     if (acts.Any(a => a.Prog.Length > 0 && !Trusted(a.Prog) && Ctx.BadSig(a.Line)) && !taskFl.Contains("!unsigned")) taskFl.Add("!unsigned");
-                    if (hidden && !ms && acts.Any(a => a.Prog.Length > 0 && !Trusted(a.Prog)) && !taskFl.Contains(HiddenTaskFlag)) taskFl.Add(HiddenTaskFlag);
+                    if (hidden && !ms && acts.Any(a => a.Prog.Length > 0 && !Trusted(a.Prog)))
+                    {
+                        if (!taskFl.Contains(HiddenTaskFlag)) taskFl.Add(HiddenTaskFlag);
+                        Why.Add(name, HiddenTaskFlag, "task set to hidden, runs a program that is not trusted");
+                    }
                     var strongFl = Rules.Strong(taskFl);
                     // aggressive: a task (not hidden) whose every action starts a trusted program or a per-user app (updaters: OneDrive, Zoom, ...)
                     string taskAggr = Aggr.On && !hidden && acts.Count > 0 && taskFl.Count == 0 && !more.Any(m => m.StartsWith("module: ", StringComparison.Ordinal))
@@ -1100,7 +1135,7 @@ namespace Spor.Modules
                     tet.Add(Log.T(t), "task", e.Id.ToString(), what, Rules.Fix(Ev.P(e, 0)), Ev.P(e, 1));
                     c.Observe("task", Ev.P(e, 0), t, text);
                     c.Event(t, "TSK", null, text: text);
-                    if (e.Id == 141) c.Find(t, text, null, Rules.InfoFlag("!task-deleted"));
+                    if (e.Id == 141) c.Find(t, text, null, Rules.InfoFlag(TaskCache.DeletedFlag));
                 }
                 tet.WriteTo(c.Out);
             }
@@ -1118,7 +1153,7 @@ namespace Spor.Modules
             if (string.IsNullOrEmpty(prog)) return false;
             bool onDisk;
             try { onDisk = File.Exists(c.RealCase(prog)); } catch { onDisk = false; }
-            return onDisk && (!Trusted(prog, args) || Rules.Strong(fl).Count > 0 || fl.Contains("!com-hijack"));
+            return onDisk && (!Trusted(prog, args) || Rules.Strong(fl).Count > 0 || fl.Contains(ComHijackFlag));
         }
 
         /// <summary>Every task in TaskCache\Tree (a key with an Id): its name ("\x\y"), Id, whether it has an SD value, key write time.</summary>
@@ -1175,7 +1210,7 @@ namespace Spor.Modules
                     var (dll, where) = ComServer(a.Clsid);
                     if (dll == null) continue;   // an unregistered COM handler runs nothing
                     var cf = ProgF(dll, out var cprog, out var cfl);
-                    if (where != "HKLM") cfl.Add("!com-hijack");
+                    if (where != "HKLM") { cfl.Add(ComHijackFlag); Why.Add(cprog, ComHijackFlag, ComHijackReason(a.Clsid, where)); }
                     acts.Add((cprog, Log.Item(cf.Path, cf.Status), cfl, cf.Path + " (COM handler, " + where + ")", cf.Status, ""));
                     continue;
                 }
@@ -1200,7 +1235,7 @@ namespace Spor.Modules
             more.Add("info: " + TaskCache.Hidden(false, sd) + "; time = registry key written");
             var taskFl = acts.SelectMany(a => a.Fl).Distinct().ToList();
             if (acts.Any(a => a.Prog.Length > 0 && !Trusted(a.Prog) && Ctx.BadSig(a.Line)) && !taskFl.Contains("!unsigned")) taskFl.Add("!unsigned");
-            if (untrusted) taskFl.Add(TaskCache.GhostFlag);
+            if (untrusted) { taskFl.Add(TaskCache.GhostFlag); Why.Add(name, TaskCache.GhostFlag, TaskCache.Hidden(false, sd)); }
             trows.Add((t ?? DateTime.MinValue, new[] { Log.T(t), "task", "-", Rules.FlagCol(taskFl), Rules.Fix(name) }, more, null));
             if (first.Prog != null && Rules.DrivePath.IsMatch(first.Prog)) c.Event(t, "TSK", first.Prog, $"task {name} registered (only in the registry)");
             else c.Event(t, "TSK", null, text: $"task {Rules.Fix(name)} registered (only in the registry)");

@@ -20,15 +20,16 @@ Spor started as a set of my PowerShell snippets for malware removal help.
 * One timeline of all events, oldest first, and a summary of flagged items
 * Program runs from Prefetch, Amcache, PCA, UserAssist, BAM and ShimCache
 * New and downloaded files with their download URL, browser downloads, mounted ISO/IMG/VHD files
-* DLL side-loading, renamed signed programs, timestomping
+* Files opened with programs (jump lists, named by the program), files chosen in Open/Save dialogs, folders browsed in Explorer (ShellBags)
+* DLL side-loading, renamed signed programs, programs that pose as Windows or another vendor, timestomping
 * Running processes with parent chains and unsigned modules
 * Persistence with times: Run keys, services, scheduled tasks (also deleted ones), Startup folders, WMI subscriptions
 * Defender detections and exclusions, proxy settings, root certificates, browser extensions
-* ClickFix traces, remote access tools, network connections and DNS cache
+* ClickFix traces (also a bare `cmd` in the Run dialog followed by new scripts), remote access tools by signer, product and files (also renamed and stacked ones), the servers SimpleHelp and Datto RMM report to, the scripts Action1 ran, UltraVNC passwords set or not, network connections and DNS cache
 * Patched apps: Discord's index.js and Electron apps' app.asar (wallets) changed by token and wallet stealers
 * USB worm profile: hidden items on USB drives, autorun.inf, shortcuts, USB device history
 * Autodetect of known malware families (RenLoader, PavinLoader, CountLoader, ...)
-* Signature check and hashes of every program file, and a whitelist that hides validly signed files in trusted locations
+* Signature check and hashes of every program file (revoked certificates, known-bad signers), and a whitelist that hides validly signed files in trusted locations
 
 Details per module are in [docs/MODULES.md](docs/MODULES.md).
 

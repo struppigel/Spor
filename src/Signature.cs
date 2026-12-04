@@ -38,7 +38,7 @@ namespace Spor
 
         /// <summary>Forget cached results (a new scan in the same window must see replaced files).</summary>
         static readonly ConcurrentDictionary<string, uint> catalogs = new ConcurrentDictionary<string, uint>(Util.IC);
-        public static void Reset() { cache.Clear(); catalogs.Clear(); names.Clear(); online = true; lock (stats) { Checks = 0; CheckTime = TimeSpan.Zero; } Package.Reset(); }
+        public static void Reset() { cache.Clear(); catalogs.Clear(); names.Clear(); metas.Clear(); online = true; lock (stats) { Checks = 0; CheckTime = TimeSpan.Zero; } Package.Reset(); }
 
         /// <summary>Signature checks this scan (not the cached ones) and their time: the end line says where the scan's time goes.</summary>
         public static int Checks;
@@ -199,6 +199,26 @@ namespace Spor
                 }
                 catch { }
             return names[path] = r;
+        }
+
+        static readonly ConcurrentDictionary<string, (string Company, string Product, string Description)> metas =
+            new ConcurrentDictionary<string, (string, string, string)>(Util.IC);
+
+        /// <summary>CompanyName, ProductName and FileDescription of the version resource (null when missing), cached.</summary>
+        public static (string Company, string Product, string Description) Meta(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return (null, null, null);
+            if (metas.TryGetValue(path, out var r)) return r;
+            r = (null, null, null);
+            if (Versioned.IsMatch(path))
+                try
+                {
+                    var v = FileVersionInfo.GetVersionInfo(path);
+                    string N(string x) { var c = Util.Clip(x); return c.Length == 0 ? null : c; }
+                    r = (N(v.CompanyName), N(v.ProductName), N(v.FileDescription));
+                }
+                catch { }
+            return metas[path] = r;
         }
 
         // ---- WinVerifyTrust ----

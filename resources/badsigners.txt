@@ -1,0 +1,7 @@
+# Spor known-bad signers: certificates whose name only appears on malware or on a malicious kit (stolen, bought for one
+# campaign, or revoked after abuse). A file signed by one of them (valid, revoked or invalid) is !known-bad-signer on every
+# line and is never hidden as trusted. A legitimate vendor whose certificate was abused once does not belong here.
+# Spor.badsigners.txt next to Spor.exe replaces this list.
+# Columns (tab-separated): signer as the certificate names it (exact, case-insensitive), note (optional; shown on the why: line).
+# '#' lines are comments.
+SOFTWARE AUTONOMY LLC	rebranded ControlR kit (MSCVC\islass.exe, cvss.exe, svrhost.exe, company "Micronsoft"); Certum EV certificate, revoked

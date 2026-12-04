@@ -33,6 +33,9 @@ namespace Spor.Modules
             Browsers();
             Extensions();
             Recent();
+            JumpLists();
+            Dialogs();
+            ShellBags();
             WebCache();
             Images();
             Archivers();
@@ -343,6 +346,216 @@ namespace Spor.Modules
                     c.Find(r.T, $"program opened from a CD/DVD or mounted ISO: {Rules.Fix(r.L.Target)}", null, Rules.InfoFlag("!disk-image"));
             }
             rct.WriteTo(c.Out);
+        }
+
+        // ---------------- Jump lists (integration plan item 8c) ----------------
+
+        /// <summary>Archive tools' temporary extraction folders (WinRAR Rar$EX.., 7-Zip 7zO.., Explorer's Temp1_x.zip): a file run from an archive.</summary>
+        static readonly Regex ArchiveTemp = new Regex(@"\\(Rar\$[A-Z]{2}[^\\]*|7z[A-Z][^\\]*|Temp\d+_[^\\]+\.zip)\\", Util.RX);
+        internal const int JumpMax = 30;
+
+        /// <summary>
+        /// (pure) A jump list target worth listing with the whitelist on: an executable, script, archive or disk image (Risky), a file on a
+        /// CD/DVD, removable drive or network share (also WebDAV), a file in an archive tool's temporary folder, or one with a strong flag.
+        /// </summary>
+        internal static bool JumpShown(string path, int driveType, bool net, bool custom = false) =>
+            !string.IsNullOrEmpty(path) && (Rules.DrivePath.IsMatch(path) || path.StartsWith(@"\\", StringComparison.Ordinal))
+            && (!Rules.Whitelist || (Risky.IsMatch(path) && !custom) || driveType == 2 || driveType == 4 || driveType == 5 || net
+                || path.StartsWith(@"\\", StringComparison.Ordinal) || ArchiveTemp.IsMatch(path) || Rules.Strong(Rules.Flags(path)).Count > 0
+                || (custom && (Rules.DropLocation(path) || Names.RandomFolder(path))));
+
+        /// <summary>
+        /// Jump lists of every profile (JumpList): files programs opened, with the last time, how often and from which PC; shortcuts
+        /// apps pinned (CustomDestinations). Newest JumpMax per app, in the time window. Timeline: JMP (a file with an OPN line at the
+        /// same time gets one line with both sources).
+        /// </summary>
+        /// <summary>
+        /// AppID -> program for the programs Spor saw so far (Prefetch, Amcache, BAM, ShimCache, ...) and the running ones: Windows
+        /// names a program's jump lists by a CRC-64 of its path (AppId).
+        /// </summary>
+        Dictionary<string, string> AppNames()
+        {
+            var folders = AppId.Folders(c.WinDir, Ctx.Env("ProgramFiles"), Ctx.Env("ProgramFiles(x86)"));
+            var d = new Dictionary<string, string>(Util.IC);
+            // running processes too: a program open for weeks (an editor) started before the time window, so no run event has it
+            var running = new List<string>();
+            try
+            {
+                foreach (var pr in System.Diagnostics.Process.GetProcesses())
+                    using (pr) { try { if (Native.ProcessPath(pr.Id) is string pp) running.Add(pp); } catch { } }
+            }
+            catch { }
+            foreach (var p in c.Events.Select(e => e.Path).Concat(c.Observed.Where(o => o.Kind == "path").Select(o => o.Value)).Concat(c.Launches.Select(l => l.Child)).Concat(running).Concat(c.OlderPaths))
+            {
+                if (p == null || !p.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || !Rules.DrivePath.IsMatch(p)) continue;
+                var id = AppId.ForPath(p, folders);
+                if (!d.ContainsKey(id)) d[id] = Rules.Fix(c.RealCase(p));
+            }
+            return d;
+        }
+
+        void JumpLists()
+        {
+            c.Out.Sub(Rules.Whitelist ? "Files opened with programs (jump lists): executables, scripts, archives, disk images, and anything on a removable drive, a network share or in an archive's temp folder"
+                                      : "Files opened with programs (jump lists)",
+                "Time = last opened (DestList); pinned items and an app's own shortcuts (custom) too.\n" +
+                "app = the program whose AppID names the jump list (computed from the paths of programs that ran, or Spor.appids.txt), else the AppID.");
+            var t = new Table("@last opened", "[user", "app", "!status", "<flags", "*file", "=details");
+            var apps = AppNames();
+            var rows = new List<(DateTime? T, string User, string App, JumpEntry E, string Kind)>();
+            int files = 0, entries = 0;
+            foreach (var p in c.Profiles)
+            {
+                var recent = Path.Combine(p.Path, @"AppData\Roaming\Microsoft\Windows\Recent");
+                foreach (var (sub, pattern, auto) in new[] { ("AutomaticDestinations", "*.automaticDestinations-ms", true), ("CustomDestinations", "*.customDestinations-ms", false) })
+                {
+                    var dir = Path.Combine(recent, sub);
+                    if (!Directory.Exists(dir)) continue;
+                    foreach (var f in new DirectoryInfo(dir).GetFiles(pattern))
+                    {
+                        if (f.LastWriteTimeUtc < c.Since || f.Length > Cfb.MaxFile) continue;
+                        try
+                        {
+                            files++;
+                            var bytes = c.ReadLocked(f.FullName);
+                            var list = auto ? JumpList.Automatic(bytes) : JumpList.Custom(bytes);
+                            entries += list.Count;
+                            var id = AppId.Norm(Path.GetFileNameWithoutExtension(f.Name));
+                            var app = apps.TryGetValue(id, out var prog) ? prog : AppId.List.TryGetValue(id, out var desc) ? desc + " (" + id + ")" : id;
+                            foreach (var e in list.Where(e => !auto || e.Accessed >= c.Since).Take(JumpMax))
+                                // an app's own tasks (custom lists: brave.exe --incognito) only from odd places
+                                if (JumpShown(e.Path, e.Link?.DriveType ?? -1, e.Link?.Net != null, !auto))
+                                    rows.Add((auto ? e.Accessed : f.LastWriteTimeUtc, p.User, app, e, auto ? null : "custom"));
+                        }
+                        catch (Exception e) { c.Err.Add("jump list " + f.Name + ": " + e.Message); }
+                    }
+                }
+            }
+            c.Out.Comment($"{Util.Plural(files, "jump list", "jump lists")} written in the window, {Util.Plural(entries, "entry", "entries")}.");
+            foreach (var r in rows.OrderBy(r => r.T ?? DateTime.MinValue))
+            {
+                var fl = Rules.Flags(r.E.Path);
+                var where = r.E.Link?.Where;
+                var details = string.Join("; ", new[]
+                {
+                    r.Kind, r.E.Count.HasValue ? "opened " + r.E.Count + "x" : null, r.E.Pinned ? "pinned" : null, where,
+                    !string.IsNullOrEmpty(r.E.Host) && !r.E.Host.Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase) ? "made on " + r.E.Host : null,
+                }.Where(x => x != null));
+                var f = Rules.DrivePath.IsMatch(r.E.Path) ? c.F(r.E.Path) : (Path: Rules.Fix(r.E.Path), Status: "-");
+                t.Add(Log.T(r.T), r.User, r.App, f.Status, Rules.FlagCol(fl), f.Path, details);
+                if (Rules.DrivePath.IsMatch(r.E.Path)) c.Event(r.T, "JMP", r.E.Path, "opened (jump list" + (where != null ? ", " + where : "") + ")");
+                else c.Event(r.T, "JMP", null, text: "opened (jump list): " + Rules.Fix(r.E.Path));
+            }
+            t.WriteTo(c.Out);
+        }
+
+        // ---------------- File dialogs and ShellBags (integration plan item 8d) ----------------
+
+        /// <summary>
+        /// (pure) A folder worth listing from ShellBags or a dialog: a network share (also WebDAV), an archive tool's temporary folder,
+        /// a folder in Temp (an extracted archive, a dropper's work folder) or a random-looking or punctuation-only folder name.
+        /// The user's own Downloads, Desktop and Documents are not listed: everybody browses them.
+        /// </summary>
+        internal static bool FolderShown(string path) =>
+            !string.IsNullOrEmpty(path)
+            && (path.StartsWith(@"\\", StringComparison.Ordinal) || path.IndexOf("DavWWWRoot", StringComparison.OrdinalIgnoreCase) >= 0
+                || ArchiveTemp.IsMatch(path + "\\") || Regex.IsMatch(path, @"\\AppData\\Local\\Temp\\[^\\]+", Util.RX)
+                || Names.RandomFolder(path.TrimEnd('\\') + "\\x"));
+
+        internal const int BagMax = 200;
+
+        /// <summary>
+        /// Open and Save dialogs of every user (ComDlg32): the files chosen per file type (OpenSavePidlMRU; only the newest one per type
+        /// has a time, like RunMRU), and the folder each program last used (LastVisitedPidlMRU). Listed like the jump lists' files.
+        /// </summary>
+        void Dialogs()
+        {
+            c.Out.Sub(Rules.Whitelist ? "Files chosen in Open and Save dialogs: executables, scripts, archives, disk images, and files on network shares or in temp folders"
+                                      : "Files chosen in Open and Save dialogs",
+                "time = when the newest file of its type was chosen (only stored for the newest one); program: the folder a program last used.");
+            var t = new Table("@time", "[user", "!status", "<flags", "*file", "=details");
+            const string Key = @"Software\Microsoft\Windows\CurrentVersion\Explorer\ComDlg32";
+            foreach (var h in c.Hives)
+                try
+                {
+                    using (var os = h.Root.OpenSubKey(Key + @"\OpenSavePidlMRU"))
+                        foreach (var ext in os?.GetSubKeyNames() ?? new string[0])
+                        {
+                            if (ext == "*") continue;   // every type again
+                            using (var k = os.OpenSubKey(ext))
+                            {
+                                if (k == null) continue;
+                                var order = ShellItems.MruOrder(k.GetValue("MRUListEx") as byte[]);
+                                for (int i = 0; i < order.Count; i++)
+                                {
+                                    if (!(k.GetValue(order[i].ToString()) is byte[] v)) continue;
+                                    string p = null;
+                                    try { p = Lnk.IdList(v, 0, v.Length); } catch { }
+                                    if (p == null || !(JumpShown(p, -1, false) || FolderShown(Util.Folder(p)))) continue;
+                                    var when = i == 0 ? Native.LastWrite(k) : null;
+                                    var f = c.F(p);
+                                    t.Add(Log.T(when), h.User, f.Status, Rules.FlagCol(Rules.Flags(p)), f.Path, "file type " + ext + (i > 0 ? ", order " + (i + 1) : ""));
+                                    if (when.HasValue) c.Event(when, "DLG", p, "chosen in an Open/Save dialog");
+                                }
+                            }
+                        }
+                    using (var lv = h.Root.OpenSubKey(Key + @"\LastVisitedPidlMRU"))
+                    {
+                        var order = ShellItems.MruOrder(lv?.GetValue("MRUListEx") as byte[]);
+                        for (int i = 0; i < order.Count; i++)
+                        {
+                            var (prog, folder) = ShellItems.LastVisited(lv.GetValue(order[i].ToString()) as byte[]);
+                            if (folder == null || !FolderShown(folder)) continue;
+                            var when = i == 0 ? Native.LastWrite(lv) : null;
+                            t.Add(Log.T(when), h.User, "-", "-", Rules.Fix(folder) + "\\", "program " + Rules.Fix(prog) + " used this folder last");
+                            if (when.HasValue) c.Event(when, "DLG", null, text: $"{Rules.Fix(prog)} used {Rules.Fix(folder)}\\ in an Open/Save dialog");
+                        }
+                    }
+                }
+                catch (Exception e) { c.Err.Add("ComDlg32 " + h.User + ": " + e.Message); }
+            t.WriteTo(c.Out);
+        }
+
+        /// <summary>
+        /// Folders users browsed in Explorer (ShellBags, BagMRU in UsrClass.dat), also ones deleted since: network shares and WebDAV,
+        /// archive and temp extraction folders, random-named folders (FolderShown). time = when the folder's own entry last changed
+        /// (it was browsed into), else "-". At most BagMax.
+        /// </summary>
+        void ShellBags()
+        {
+            c.Out.Sub("Folders browsed in Explorer (ShellBags): network shares, WebDAV, archive and temp extraction folders, random-named folders",
+                "time = when Explorer last wrote the folder's entry (browsed into it); deleted folders stay in ShellBags.");
+            var t = new Table("@time", "[user", "<flags", "*folder");
+            var rows = new List<(DateTime? T, string User, string Path)>();
+            int nodes = 0;
+            void Walk(RegistryKey k, string path, string user, int depth)
+            {
+                if (depth > 20 || nodes > 20000) return;
+                foreach (var n in ShellItems.MruOrder(k.GetValue("MRUListEx") as byte[]))
+                {
+                    nodes++;
+                    var item = ShellItems.Parse(k.GetValue(n.ToString()) as byte[]);
+                    var child = ShellItems.Join(path, item);
+                    if (child == null) continue;   // something that is no folder of a drive or share: not followed
+                    using (var sub = k.OpenSubKey(n.ToString()))
+                    {
+                        if (child.Length > 0 && FolderShown(child)) rows.Add((Native.LastWrite(sub), user, child));
+                        if (sub != null) Walk(sub, child, user, depth + 1);
+                    }
+                }
+            }
+            foreach (var h in c.ClassesHives)
+                try { using (var k = h.Root.OpenSubKey(@"Local Settings\Software\Microsoft\Windows\Shell\BagMRU")) if (k != null) Walk(k, "", h.User, 0); }
+                catch (Exception e) { c.Err.Add("ShellBags " + h.User + ": " + e.Message); }
+            var shown = rows.GroupBy(r => (r.User, r.Path.ToLowerInvariant())).Select(g => g.OrderByDescending(r => r.T ?? DateTime.MinValue).First())
+                            .OrderByDescending(r => r.T ?? DateTime.MinValue).Take(BagMax).OrderBy(r => r.T ?? DateTime.MaxValue).ToList();
+            if (rows.Count > shown.Count) c.Out.Comment($"{rows.Count - shown.Count} more such folders, older: not listed.");
+            foreach (var r in shown)
+            {
+                t.Add(Log.T(r.T), r.User, Rules.FlagCol(Rules.Flags(r.Path + "\\")), Rules.Fix(r.Path) + "\\");
+                c.Event(r.T, "BAG", null, text: "folder browsed in Explorer: " + Rules.Fix(r.Path) + "\\");
+            }
+            t.WriteTo(c.Out);
         }
 
         // ---------------- WebCache (Explorer/IE/old Edge): file:/// entries ----------------

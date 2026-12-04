@@ -151,7 +151,7 @@ namespace Spor.Tests
         [InlineData(@"C:\Users\a\AppData\Local\x\y.dll", true, false, "files only hidden lines name")]
         [InlineData(@"C:\Users\a\AppData\Local\x\y.dll", true, true, null)]
         [InlineData(@"C:\Users\a\AppData\Local\x\y.dll", false, false, null)]   // no line names it: a module had a reason to check it
-        [InlineData(@"C:\Users\a\Downloads\invoice.pdf.exe", true, false, null)]   // flagged: !double-extension
+        [InlineData(@"C:\Users\a\Downloads\invoice.pdf.exe", true, false, null)]   // flagged: !deceptive-name (double extension)
         [InlineData(@"N:\Films\x.ts", true, false, "files only hidden lines name")]   // TypeScript, not a film
         // enchanted-flame: random-named files in System32\drivers that only FILES lists
         [InlineData(@"C:\Windows\System32\drivers\7EDMSHzxJx8ucVea", true, false, null)]

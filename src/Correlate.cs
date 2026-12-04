@@ -106,6 +106,62 @@ namespace Spor
             catch (Exception e) { c.Err.Add("script-runtime check: " + e.Message); }
             try { UsbDrives(c); }
             catch (Exception e) { c.Err.Add("USB drive check: " + e.Message); }
+            try { RunDialogChains(c); }
+            catch (Exception e) { c.Err.Add("Run dialog check: " + e.Message); }
+        }
+
+        /// <summary>How long after a bare tool typed in the Run dialog its follow-ups count (RunDialogChain).</summary>
+        internal static readonly TimeSpan RunChainSpan = TimeSpan.FromMinutes(2);
+
+        /// <summary>Windows tools that download: one of them run right after the Run dialog is evidence (csc.exe or ilasm.exe alone is not).</summary>
+        static readonly Regex DownloadTool = new Regex(@"\\(curl|wget|powershell|pwsh|mshta|bitsadmin|certutil)\.exe$", Util.RX);
+
+        /// <summary>A new script, program or shortcut in a user profile: what a ClickFix command drops.</summary>
+        static readonly Regex UserDrop = new Regex(@"^[a-z]:\\users\\[^\\]+\\.+\.(ps1|psm1|bat|cmd|vbs|vbe|js|jse|wsf|hta|exe|dll|scr|msi|lnk|zip)$", Util.RX);
+
+        /// <summary>
+        /// (pure) What followed a bare Windows tool typed in the Run dialog at `t` (ClickFix: the page makes the user open cmd or
+        /// PowerShell and paste; RunMRU then holds only "cmd"): file events in (t, t + RunChainSpan], new scripts and programs in a
+        /// profile (NEW) and runs of LOLBins (PF) other than the typed tool. Strong: a new file or a download tool among them. "then:"
+        /// values (time [source] path), at most 5, oldest first.
+        /// </summary>
+        internal static (bool Strong, List<string> Then) RunDialogChain(string tool, DateTime t, IEnumerable<TEvent> events)
+        {
+            var then = new List<string>();
+            bool strong = false;
+            foreach (var e in events.Where(e => e.Path != null && e.T > t && e.T <= t + RunChainSpan).OrderBy(e => e.T))
+            {
+                bool dropped = e.Src == "NEW" && UserDrop.IsMatch(e.Path);
+                bool lol = e.Src == "PF" && Rules.Lol.IsMatch(e.Path) && !Util.Leaf(e.Path).Equals((tool ?? "") + ".exe", StringComparison.OrdinalIgnoreCase);
+                if (!dropped && !lol) continue;
+                if (dropped || DownloadTool.IsMatch(e.Path)) strong = true;
+                var line = $"{Log.T(e.T)} [{e.Src}] {Rules.Fix(e.Path)}";
+                if (!then.Contains(line)) then.Add(line);
+            }
+            return (strong, then.Take(5).ToList());
+        }
+
+        static readonly Regex RunText = new Regex(@"Run dialog: (.*)$", Util.RX);
+
+        /// <summary>
+        /// The newest Run dialog entry of a user when it is a bare tool (ClickFix.BareToolName): what followed it within RunChainSpan
+        /// as "then:" sub-lines, and !suspicious when a new file in the profile or a download tool did (RunDialogChain).
+        /// </summary>
+        static void RunDialogChains(Ctx c)
+        {
+            foreach (var e in c.Events.Where(e => e.Src == "RUN" && e.Path == null && e.Text != null).ToList())
+            {
+                var m = RunText.Match(e.Text);
+                var tool = m.Success ? Modules.ClickFix.BareToolName(m.Groups[1].Value) : null;
+                if (tool == null) continue;
+                var (strong, then) = RunDialogChain(tool, e.T, c.Events);
+                if (then.Count == 0) continue;
+                e.More = (e.More ?? new List<(string Key, string Value)>()).Concat(then.Select(x => ("then", x))).ToList();
+                if (!strong) continue;
+                e.Flags = (e.Flags ?? new List<string>()).Concat(new[] { "!suspicious" }).Distinct().ToList();
+                e.Extra = string.Join("; ", new[] { e.Extra, $"followed within {RunChainSpan.TotalMinutes:0} minutes by a new script or program or a download tool (ClickFix)" }
+                                               .Where(x => !string.IsNullOrEmpty(x)));
+            }
         }
 
         /// <summary>The detail a folded ShimCache time gets after its time.</summary>

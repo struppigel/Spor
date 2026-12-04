@@ -202,7 +202,11 @@ namespace Spor.Modules
                 {
                     // what the file is (an interpreter where none is installed, Defender detected it, ...), else the upload as context
                     var upFl = Rules.Strong(fl).Concat(c.MarksOf(r.Path)).ToList();
-                    if (Rules.InterpreterOutside(r.Path, c.WinDir, Rules.HasUninstaller)) upFl.Add(Rules.InterpreterOutsideFlag);
+                    if (Rules.InterpreterOutside(r.Path, c.WinDir, Rules.HasUninstaller))
+                    {
+                        upFl.Add(Rules.InterpreterOutsideFlag);
+                        Why.Add(r.Path, Rules.InterpreterOutsideFlag, Rules.InterpreterOutsideReason);
+                    }
                     if (Rules.Strong(upFl).Count == 0) upFl.Add("!upload");
                     c.Find(r.Last, $"{c.File(r.Path)} sent {Cmd.Bytes(r.Sent)} ({r.First:MM-dd} to {r.Last:MM-dd}, SRUM)", null, upFl.Distinct().ToList());
                 }

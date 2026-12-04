@@ -22,8 +22,8 @@ namespace Spor.Modules
         public string Name => "USB DRIVES";
         public string Description => "drives with hidden and invisible-named items, autorun.inf, shortcuts, USB device history";
 
-        public const string WormFlag = "!usb-worm-lnk", IconFlag = "!disguised-icon", AutorunFlag = "!autorun", HiddenSystemFlag = "!hidden-system",
-                            ClsidFlag = "!clsid-folder", AdsFlag = "!ads", ExplorerFlag = "!explorer-hiding", RootFlag = Rules.RootProgramFlag;
+        public const string WormFlag = "!usb-worm", IconFlag = "!disguised-icon", AutorunFlag = WormFlag, HiddenSystemFlag = WormFlag,
+                            ClsidFlag = "!clsid-folder", AdsFlag = "!ads", ExplorerFlag = Security.HidingFlag, RootFlag = Rules.RootProgramFlag;
 
         sealed class Drive
         {
@@ -350,14 +350,22 @@ namespace Spor.Modules
         internal static List<string> UsbFlags(string path)
         {
             var f = Rules.Flags(path);
-            if (!f.Contains(Rules.InvisibleFlag) && (Rules.Invisible.IsMatch(path ?? "") || Shown(path) != Rules.Fix(path))) f.Add(Rules.InvisibleFlag);
+            if (Rules.Invisible.IsMatch(path ?? "") || Shown(path) != Rules.Fix(path))
+            {
+                if (!f.Contains(Rules.InvisibleFlag)) f.Add(Rules.InvisibleFlag);
+                WhyAdd(path, Rules.InvisibleFlag, "invisible character or a space or dot at the edge of a name on a drive (USB worms hide their folder so)");
+            }
             return f;
         }
 
         void Classify(Drive d, Item it, List<Item> all)
         {
             it.Flags.AddRange(UsbFlags(it.Path));
-            if (HiddenSystem(d.Deep, d.OnUsb, it.Depth, it.Name, it.Path, it.Attr)) it.Flags.Add(HiddenSystemFlag);
+            if (HiddenSystem(d.Deep, d.OnUsb, it.Depth, it.Name, it.Path, it.Attr))
+            {
+                it.Flags.Add(HiddenSystemFlag);
+                WhyAdd(it.Path, HiddenSystemFlag, "hidden and system item on a removable drive that Windows does not make (a USB worm's folder or copy)");
+            }
             if (RootProgram(it.Name, it.Depth, it.Dir)) it.Flags.Add(RootFlag);
             if (it.Dir && ClsidName(it.Name)) { it.Flags.Add(ClsidFlag); it.Details.Add("Explorer shows this folder as a shell object (CLSID in the name)"); }
             if (!it.Dir && it.Name.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase) && it.Size < 64 * 1024)
@@ -417,6 +425,13 @@ namespace Spor.Modules
         /// (pure) A path for the log: invisible characters as &lt;U+XXXX&gt; (Rules.Fix), and spaces at the start or end of a name and dots
         /// at its end as &lt;U+0020&gt; / &lt;U+002E&gt;, so a folder named " " or "x." can be seen.
         /// </summary>
+        /// <summary>A Why reason for a file on a drive, under its path as Rules.Fix and as Shown write it (Shown shows every invisible character).</summary>
+        static void WhyAdd(string path, string flag, string reason)
+        {
+            Why.Add(path, flag, reason);
+            Why.Add(Shown(path), flag, reason);
+        }
+
         internal static string Shown(string path)
         {
             if (string.IsNullOrEmpty(path)) return path;
@@ -562,7 +577,7 @@ namespace Spor.Modules
                 var cmds = AutorunCommands(inf);
                 var starts = string.Join(", ", cmds.Select(x => Rules.Fix(x.Command)).Distinct(Util.IC));
                 var fl = new List<string>();
-                if (cmds.Count > 0) fl.Add(AutorunFlag);
+                if (cmds.Count > 0) { fl.Add(AutorunFlag); WhyAdd(it.Path, AutorunFlag, "autorun.inf that starts something"); }
                 t.Add(Shown(it.Path), Status(it.Path), AttrText(it.Attr) + (cmds.Count > 0 ? "; starts " + starts : ""), Rules.FlagCol(fl));
                 // "inf: [autorun] open=x.exe": the file as written (keys like shell\open\command cannot be sub-line keys);
                 // "target:" the files it starts, "icon file:" its icon: hashed, and found by log parsers like other targets
@@ -721,7 +736,7 @@ namespace Spor.Modules
                 bool onDrive = d.Deep || it.Depth == 0;
                 hiddenByDrive.TryGetValue(d.Letter, out var hidden);
                 var signs = onDrive ? WormSigns(it.Name, l, d.Label, hidden) : new List<string>();
-                if (signs.Count > 0) fl.Add(WormFlag);
+                if (signs.Count > 0) { fl.Add(WormFlag); WhyAdd(it.Path, WormFlag, "shortcut of a USB worm: " + string.Join(", ", signs)); }
                 if (kind != null && (Runnable(l.Target) || WormHost.IsMatch(l.Target ?? ""))) fl.Add(IconFlag);
                 string status = null;
                 if (!string.IsNullOrEmpty(l.Target))

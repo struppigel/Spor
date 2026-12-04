@@ -160,32 +160,32 @@ When a copied file was seen by another source too, there is no `[SC]` line at th
 | Flag | Meaning | How worried to be |
 |---|---|---|
 | `!lolbin` | a Windows tool that malware likes to use (powershell, mshta, rundll32, regsvr32, cmd, certutil, …) | **Not on its own.** These are normal on many PCs. Look at what it ran: the arguments of a persistence entry, the PowerShell history, the files around it in the timeline. The SUMMARY lists all LOLBins in one line. |
-| `!double-extension` | `invoice.pdf.exe` | High |
-| `!RLO` | right-to-left override in the name, shown as `<RLO>` | High |
-| `!invisible-char` | an invisible character in the name, shown as `<U+00A0>` etc. Outside USB DRIVES only characters never used in names (zero-width space, Hangul filler, Braille blank, ...); on USB drives any, also a no-break space | High for programs and for folders on USB drives: USB worms hide the user's files and their copy in a folder named like that. A no-break space or ideographic space outside USB drives is shown as `<U+00A0>` / `<U+3000>` but not flagged: Persian, Japanese and web-page-titled names use them. |
-| `!in-folder-named-like-file` | `x.exe\evil.dll`, `app.exe.local\x.dll` | High, DLL hijacking |
-| `!renamed-lolbin` | a Windows tool under another name (original name from Amcache) | High |
+| `!deceptive-name` (double extension) | `invoice.pdf.exe` | High |
+| `!deceptive-name` (right-to-left override) | right-to-left override in the name, shown as `<RLO>` | High |
+| `!deceptive-name` (invisible character) | an invisible character in the name, shown as `<U+00A0>` etc. Outside USB DRIVES only characters never used in names (zero-width space, Hangul filler, Braille blank, ...); on USB drives any, also a no-break space | High for programs and for folders on USB drives: USB worms hide the user's files and their copy in a folder named like that. A no-break space or ideographic space outside USB drives is shown as `<U+00A0>` / `<U+3000>` but not flagged: Persian, Japanese and web-page-titled names use them. |
+| `!deceptive-name` (folder named like a file) | `x.exe\evil.dll`, `app.exe.local\x.dll` | High, DLL hijacking |
+| `!lolbin-copy` (a Windows tool under another name) | a Windows tool under another name (original name from Amcache) | High |
 | `!lolbin-copy` | a copy of MSBuild, InstallUtil, RegAsm, RegSvcs, AddInProcess, aspnet_compiler, wscript, cscript, mshta or finger outside its usual folders (found by its original name, so also renamed) | High, especially with a signature that does not hold (`file changed after signing`), the Hidden attribute or in a Windows cache folder: PavinLoader runs its `.wsf` with a copied MSBuild.exe. A validly signed copy in AppData can be a portable build tool; ask. |
 | `!msi-script-action` | a cached Windows Installer package installs into `AppData\Local\<Vendor>\<Product>` and runs wscript, cscript, cmd, PowerShell or mshta (or a script of its own) as a custom action | High. RenLoader's fake vendor apps (`Realtek\Card Reader Helper`, `NVIDIA\PhysX Runtime`) start PavinLoader so. The line has the product code: remove the product, and the install folder. |
 | `!suspicious` | a command that downloads or runs code (Run dialog, address bar, PowerShell history, also `finger`, `nslookup`, `cmdkey` and network shares typed into Win+R; since 0.8.1 also a Run value, service, task or running process whose Windows tool or interpreter gets such arguments, a WMI subscription, a program right in a Startup folder) | High, typical for **ClickFix** (fake CAPTCHA: "press Win+R, Ctrl+V, Enter") and for loaders that persist as `powershell ... irm ... \| iex` |
 | `!kept-despite-warning` | the browser warned and the user kept the download | Medium to high |
-| `!timestomped` | file timestamps were probably faked | Medium to high for programs and scripts. Read the signals. |
-| `!defender-off` | real-time protection or another protection was turned off (also an attempt Tamper Protection blocked) | High, unless the user did it |
-| `!defender-exclusion` | Defender exclusion added or changed | **Ask the user.** Malware adds exclusions for its folder, but many power users add their own, e.g. for Downloads or project folders. |
+| `!timestomped` | file timestamps were probably faked | Medium to high for programs and scripts. Read the signals. Spor 0.16.0: an install's files written with package times are one `Hidden:` comment per install, and 10 or more files under one folder within 5 minutes one SUMMARY line with `+N more files` (the TIMESTOMPING section lists them all). |
+| `!defender-tampered` (protection off) | real-time protection or another protection was turned off (also an attempt Tamper Protection blocked) | High, unless the user did it |
+| `!defender-tampered` (exclusion) | Defender exclusion added or changed | **Ask the user.** Malware adds exclusions for its folder, but many power users add their own, e.g. for Downloads or project folders. |
 | `!not-removed` | Defender could not remove a detection | High |
-| `!log-cleared` | an event log was cleared | High, anti-forensics |
+| `!hiding` (event log cleared) | an event log was cleared | High, anti-forensics |
 | `!patched-app` | Discord's `index.js` holds more than its one `core.asar` line, or an Electron app's `app.asar` does not match the program's integrity resource or shows two signs of a change after install | **High.** A token or wallet stealer patched the app so the theft goes on after the stealer is gone. Read the `content:` and `urls:` lines, reinstall the app (delete its folder), and have the user change the account's password and sign out all sessions; for a wallet, move the funds to a new wallet. |
 | `!webdav-payload` | a program or script fetched from or run from a WebDAV share (`\\host@SSL\DavWWWRoot\...`, or in the WebDAV client cache) | High, typical for **ClickFix** with `net use`, `rundll32` or `regsvr32`: the payload is never in Downloads |
 | `!hidden-account` | account hidden from the sign-in screen | High, backdoor account |
 | `!com-hijack` | a per-user COM registration overrides the machine one (COM handler of a scheduled task) | High |
-| `!typelib-hijack` | a COM type library registered as a scriptlet (`script:`), a URL or a script, or a per-user one over the machine one | High |
+| `!com-hijack` (TypeLib) | a COM type library registered as a scriptlet (`script:`), a URL or a script, or a per-user one over the machine one | High |
 | `!ps-profile` | a PowerShell profile downloads or runs code, or starts a file in a drop location | High |
 | `!hidden-vm` | persistence starts QEMU, VirtualBox or VMware headless from outside Program Files | High |
-| `!hidden-exclusions` | Defender exclusions hidden from administrators by policy | Medium: rare on home PCs, ask whether the PC is managed |
-| `!app-control-policy` | a WDAC policy file (`SiPolicy.p7b`) new or hidden: it can stop security software from loading | High |
-| `!unsigned`, `!outside-driver-folders` | driver (or auto-start service program) without a valid signature, or a driver loaded from an unusual folder | High for drivers (rootkits). A well-known publisher's validly signed driver outside the driver folders (anti-cheat, VPN) has no SUMMARY line since 0.8.1. |
+| `!defender-tampered` (hidden exclusions) | Defender exclusions hidden from administrators by policy | Medium: rare on home PCs, ask whether the PC is managed |
+| `!defender-tampered` (application control policy) | a WDAC policy file (`SiPolicy.p7b`) new or hidden: it can stop security software from loading | High |
+| `!unsigned`, `!suspicious-driver` (unsigned, outside the driver folders) | auto-start service or task program without a valid signature (`!unsigned`); a driver without one, or loaded from an unusual folder (`!suspicious-driver`) | High for drivers (rootkits). A well-known publisher's validly signed driver outside the driver folders (anti-cheat, VPN) has no SUMMARY line since 0.8.1. |
 | `!from-web` | a Store or MSIX app was installed from a web page (App Installer link) | High, this is a known way to deliver malware. Check the source URL and the signer. |
-| `!log-syntax-in-name` | the path contains ` => ` or text like `[gone]` | High, the name was made to mislead someone who reads the log |
+| `!deceptive-name` (log syntax in the name) | the path contains ` => ` or text like `[gone]` | High, the name was made to mislead someone who reads the log |
 | `!motw-removed` | a new program, script or shortcut has a Zone.Identifier with zone 0-2 and no URL | High. Browsers write zone 3 with a URL; a dropper wrote the low zone to turn off SmartScreen and the download warning. |
 | `!sideload` | an unsigned DLL next to a signed program that imports it | High. The DLL line names the program; `proxy DLL, forwards to …` or `exports forwarded: N of M` means the DLL passes the real functions on to the original so the program keeps working. Remove the DLL, the program and the folder; the signed program is only the host. |
 | `!proxy-exec` | a running program outside Windows and Program Files was started through `forfiles /c`, `cmd /c call`, `pcalua -a`, `conhost --headless`, … | High, used to hide the real parent |
@@ -197,25 +197,28 @@ When a copied file was seen by another source too, there is no `[SC]` line at th
 | `!abused-tld` | **hint**: downloaded from a host under a cheap TLD (`.lol`, `.top`, `.xyz`, ...) | **Not on its own.** Next to a strong flag it says where the file came from. |
 | `!root-program` | **hint**: a program, script or shortcut in the root of a drive | **Not on its own** (installers are often left in `C:\`). On a USB drive next to a hidden folder or a worm shortcut it is likely the worm's copy. |
 | `!renamed-persisted` | a Run value, service or task starts a validly signed program under another name, from a random-looking folder | High: a loader's signed decoy (Adobe's `Setup.exe` as `S_Pipe.exe` in `kgw7Hp\kOsW3u0gxT\clip\`) that side-loads or starts the real payload. Look at the files next to it. |
-| `!interpreter-outside` | Python, Node.js, AutoIt, Java, ... in a Windows folder or a drop location, started by persistence or running | High: a script interpreter has no business in `C:\Windows\System32\<name>\` or `C:\ProgramData\<name>\`; the script it runs is the malware. A portable Python in Downloads that the user runs by hand: ask. |
+| `!runtime-loader` (interpreter outside) | Python, Node.js, AutoIt, Java, ... in a Windows folder or a drop location, started by persistence or running | High: a script interpreter has no business in `C:\Windows\System32\<name>\` or `C:\ProgramData\<name>\`; the script it runs is the malware. A portable Python in Downloads that the user runs by hand: ask. |
 | `!defender-detected` | Defender detected this file or process | Every line of the file has it, so its ShimCache, Prefetch and network lines link to the detection. A PUA detection of a tool the user wants: ask. |
-| `!in-defender-exclusion` | an unsigned file in a folder Defender excludes, or an excluded program | High when the exclusion is new: malware excludes its own folder first. A broad exclusion (`C:\`, `C:\Users`, a whole profile) does not mark the files under it, or every game and updater would be listed; its own `!defender-exclusion` line is the finding. |
-| `!ghost-task` | a scheduled task the Task Scheduler runs from the registry without its task file, or with its security descriptor deleted so Task Scheduler does not show it | High: nothing but malware hides a task so (Tarrask, coinminers). The `info:` line says which; remove the task's `TaskCache` keys (`Tree\<name>`, `Tasks\{Id}`) and its program. |
-| `!fake-windows-task` | a task under `\Microsoft\` or by "Microsoft Corporation" runs a program without a valid signature | High: Windows' own tasks run Microsoft-signed programs. |
-| `!system-name` | an unsigned program named like a Windows process (`RuntimeBroker.exe`, `svchost.exe`, `ShellHost.exe`, ...) outside Windows' folders | High: the name is chosen so Task Manager shows nothing odd. |
-| `!miner` | a cryptominer's command line (a mining pool `stratum://...`, `--algo` with a pool) or program (xmrig, wildrig, ...) | High unless the user mines on purpose (ask). Coinminers also exclude themselves from Defender by name and hide behind Windows names (`!system-name`). |
-| `!fake-root` | a self-signed root certificate named like Windows' own (`CN=Microsoft Windows`) | High: made to sign malware so its signature looks like Microsoft's. Remove the certificate (its thumbprint is on the line). |
+| `!in-defender-exclusion` | an unsigned file in a folder Defender excludes, or an excluded program | High when the exclusion is new: malware excludes its own folder first. A broad exclusion (`C:\`, `C:\Users`, a whole profile) does not mark the files under it, or every game and updater would be listed; its own `!defender-tampered` (exclusion) line is the finding. |
+| `!hidden-task` (registry-only or descriptor deleted) | a scheduled task the Task Scheduler runs from the registry without its task file, or with its security descriptor deleted so Task Scheduler does not show it | High: nothing but malware hides a task so (Tarrask, coinminers). The `info:` line says which; remove the task's `TaskCache` keys (`Tree\<name>`, `Tasks\{Id}`) and its program. |
+| `!poses-as` (task posing as Windows') | a task under `\Microsoft\` or by "Microsoft Corporation" runs a program without a valid signature | High: Windows' own tasks run Microsoft-signed programs. |
+| `!poses-as` (named like a Windows process) | an unsigned program named like a Windows process (`RuntimeBroker.exe`, `svchost.exe`, `ShellHost.exe`, ...) outside Windows' folders | High: the name is chosen so Task Manager shows nothing odd. |
+| `!poses-as` (Spor 0.16.0: close to a Windows name, imitates Microsoft, another vendor's folder) | a program without a valid signature named close to a Windows process (`sxhost.exe`, `aisvchost.exe`, `RuntimeBrokerEx.exe`); version information that imitates Microsoft's name (`Micronsoft`) or says Microsoft while another company signed it outside its own folder; a program in another vendor's folder (`C:\ProgramData\Intel\_\UsbConfig.exe` signed by Element 5, `C:\Program Files\Microsoft\MSCVC\islass.exe` signed by SOFTWARE AUTONOMY LLC); an uninstall entry whose publisher imitates Microsoft | High: on 605 real FRST logs these fired only on malware and attacker tools. The `why:` line says which; look at the program's FILES line (signer, company). |
+| `!suspicious-rmm` | a remote access tool (by signer, version information or its files) that runs under other names, or was installed within 24 hours of another remote tool | High: attackers rename RMM tools (ControlR as `MSCVC\islass.exe`, NetSupport's `client32.exe` in `ProgramData\<word>\Packages\`) and stack several. Ask the user whether they or their IT installed it. |
+| `!miner` | a cryptominer's command line (a mining pool `stratum://...`, `--algo` with a pool) or program (xmrig, wildrig, ...) | High unless the user mines on purpose (ask). Coinminers also exclude themselves from Defender by name and hide behind Windows names (`!poses-as` (named like a Windows process)). |
+| `!poses-as` (root certificate named like Windows') | a self-signed root certificate named like Windows' own (`CN=Microsoft Windows`) | High: made to sign malware so its signature looks like Microsoft's. Remove the certificate (its thumbprint is on the line). |
 | `!vulnerable-driver` | a signed kernel driver known to be vulnerable (Intel NAL `iqvw64e.sys`, `RTCore64.sys`, ...) | High from Temp or an odd folder, or with a game cheat or Defender turned off: kernel access for a loader (kdmapper) or a Defender killer. From MSI Afterburner or a fan tool the user runs: ask. |
-| `!random-name` | a driver with a random-looking file name | High: rootkits and cheat loaders install drivers under random names, often removed right after loading (`[gone]`). |
-| context flags (`!remote-access`, `!account-change`, `!history-deleted`, `!disk-image`, `!upload`, `!new-service`, `!task-deleted`, `!task-leftover`, `!startup-item`) | not malware by themselves; SUMMARY lists them so the case is complete | Read them with the evidence around them: a remote access tool right before a fake support call, an admin account created by a loader, Defender's history wiped after a detection, an ISO opened just before the infection, a large upload by an unsigned program. |
-| `!invalid-signature` | a file changed after signing or with a revoked signature | Often a cracked game DLL (`steam_api64.dll`); in Windows or a security product's folder: infected. |
-| `!usb-worm-lnk` | a shortcut on a USB drive that starts cmd/wscript/rundll32/..., points into a hidden folder, or is named like the drive or a hidden folder | High. The `worm signs:` line under it says why. |
+| `!suspicious-driver` (random-looking name) | a driver with a random-looking file name | High: rootkits and cheat loaders install drivers under random names, often removed right after loading (`[gone]`). |
+| context flags (`!remote-access`, `!account-change`, `!history-deleted`, `!disk-image`, `!upload`, `!new-service`, `!task-deleted` (also leftover in the registry), `!startup-item`) | not malware by themselves; SUMMARY lists them so the case is complete | Read them with the evidence around them: a remote access tool right before a fake support call, an admin account created by a loader, Defender's history wiped after a detection, an ISO opened just before the infection, a large upload by an unsigned program. |
+| `!invalid-signature` | a file changed after signing or with a revoked certificate (`why:` says which) | Changed: often a cracked game DLL (`steam_api64.dll`); in Windows or a security product's folder: infected. Revoked: the CA withdrew the certificate, often because malware was signed with it. |
+| `!known-bad-signer` | signed by a certificate only malware uses (`SOFTWARE AUTONOMY LLC`: a rebranded ControlR kit) | High, even when the signature shows as valid. |
+| `!usb-worm` (shortcut) | a shortcut on a USB drive that starts cmd/wscript/rundll32/..., points into a hidden folder, or is named like the drive or a hidden folder | High. The `worm signs:` line under it says why. |
 | `!disguised-icon` | a shortcut to a program or script shows a folder, document or drive icon | High |
-| `!autorun` | autorun.inf that starts something, or a MountPoints2 shell command | High |
-| `!hidden-system` | a hidden and system item on a USB drive or USB disk | High for folders and programs. Explorer does not show these even with "show hidden files". |
+| `!usb-worm` (autorun) | autorun.inf that starts something, or a MountPoints2 shell command | High |
+| `!usb-worm` (hidden system item) | a hidden and system item on a USB drive or USB disk | High for folders and programs. Explorer does not show these even with "show hidden files". |
 | `!clsid-folder` | a folder that Explorer shows as something else (`x.{GUID}`, or a desktop.ini with a CLSID) | High on USB drives |
 | `!ads` | an unusual alternate data stream on a file of a USB drive or a drive root | Medium. Read the stream name and size in the line. |
-| `!explorer-hiding` | Explorer was changed so hidden files cannot be shown | High |
+| `!hiding` (Explorer settings) | Explorer was changed so hidden files cannot be shown | High |
 
 ---
 
@@ -312,7 +315,7 @@ Webcam and microphone use per program, and traces of AnyDesk, TeamViewer, Screen
 - DNS cache: recent lookups of remote access, tunnel, paste and file sharing, bot API (Telegram, Discord webhooks) and IP lookup services. Many of them are normal, so combine them with the timeline.
 - `victim ID in name`: a host name whose first part is a MAC address, a GUID or a long hash (`0800272a1b3c.example.click`). Beacons do this so every victim resolves its own name. Also in SUMMARY.
 - `abused TLD`: names under .click, .top, .xyz and other cheap TLDs. Common for campaigns, but also for normal sites: only a hint.
-- Proxy settings (Spor 0.9.0): `!local-proxy` means web traffic goes through a program on this PC (`127.0.0.1:57352`), the line names it. Together with `!root-cert` / `!custom-root` (DEFENDER) and `!settings-hidden` for `network-proxy`, that is a man-in-the-middle stealer (WEEVILPROXY). Removing the malware is not enough: turn the proxy off, delete the root certificate, and change the passwords and keys typed while it ran.
+- Proxy settings (Spor 0.9.0): `!local-proxy` means web traffic goes through a program on this PC (`127.0.0.1:57352`), the line names it. Together with `!root-cert` / `!custom-root` (DEFENDER) and `!hiding` (Settings pages) for `network-proxy`, that is a man-in-the-middle stealer (WEEVILPROXY). Removing the malware is not enough: turn the proxy off, delete the root certificate, and change the passwords and keys typed while it ran.
 
 ### ACCOUNTS
 Local accounts, last sign-in, members of Administrators and account changes. Look for new accounts, unknown administrators and hidden accounts.
@@ -321,8 +324,8 @@ Local accounts, last sign-in, members of Administrators and account changes. Loo
 Only with the **USB worm** or **All** profile. A typical USB worm infection looks like this on the stick:
 
 - a hidden, often hidden+system, folder whose name you cannot see (`E:\<U+00A0>\`), holding the user's files and the worm's copy
-- a shortcut in the root named like the stick or the folder, with a folder icon (`!disguised-icon`), that starts the worm (`cmd /c start ...`, `wscript`, `rundll32`) and then opens the hidden folder so the user sees their files (`!usb-worm-lnk`)
-- sometimes `autorun.inf` (`!autorun`), a fake `RECYCLER` folder (`!hidden-system`), or a folder that Explorer shows as something else (`!clsid-folder`)
+- a shortcut in the root named like the stick or the folder, with a folder icon (`!disguised-icon`), that starts the worm (`cmd /c start ...`, `wscript`, `rundll32`) and then opens the hidden folder so the user sees their files (`!usb-worm` (shortcut))
+- sometimes `autorun.inf` (`!usb-worm` (autorun)), a fake `RECYCLER` folder (`!usb-worm` (hidden system item)), or a folder that Explorer shows as something else (`!clsid-folder`)
 
 Read the **Shortcuts** sub-section for the command line, and FILES for the hashes of the worm's copy and of everything else on the stick. On the PC, look for the worm's copy in PERSISTENCE and RUNNING PROCESSES, and for runs from USB volumes in the timeline (`on USB drive <label>`). "MountPoints2" and "USB storage devices" tell you which sticks were plugged in and when, so you know which other sticks to clean.
 
@@ -362,6 +365,8 @@ Expect these and don't report them as malware without more evidence:
 - Defender detections of files that the user analyses on purpose, e.g. if they are malware researchers or use security tools
 - Games and tools that ship a script runtime (Ren'Py and Python games, Electron apps, Java tools) with `script runtime` in the timeline, without `!runtime-loader`. Electron apps validly signed by a well-known publisher (resources/publishers.txt) are never checked; other Electron apps are, like the other runtimes, because a lot of malware is Electron-based.
 - RUNNING PROCESSES lines for developer tools and per-user programs of smaller publishers
+- REMOTE ACCESS lines with `!remote-access` alone for TeamViewer, AnyDesk or the company's RMM agent that the user or their IT installed
+- Jump list lines (`JMP`) for installers and archives the user opened, and for files on their own NAS (`\\192.168.x.x\...`)
 
 ---
 

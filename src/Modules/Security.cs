@@ -69,7 +69,7 @@ namespace Spor.Modules
         /// self-signed "CN=Microsoft ..." root someone added is still reported.</summary>
         internal static bool WindowsOwnRoot(string subject, DateTime notBefore) => WindowsRoot.IsMatch(subject ?? "") && notBefore.Year < 2020;
 
-        public const string FakeRootFlag = "!fake-root";
+        public const string FakeRootFlag = Rules.PosesAsFlag;
 
         /// <summary>
         /// (pure) The flag of a self-signed root that is not Windows' own: !fake-root when it uses a name of Windows' own roots
@@ -127,6 +127,12 @@ namespace Spor.Modules
                                 var when = Native.LastWrite(ck);
                                 var fl = new List<string> { RootFlag(x.Subject, when.HasValue && when >= c.Since) };
                                 var details = $"thumbprint {thumb}; valid {x.NotBefore:yyyy-MM-dd} to {x.NotAfter:yyyy-MM-dd}";
+                                if (fl[0] == FakeRootFlag)
+                                {
+                                    var why = "root certificate named like one of Windows' own: made to sign malware so it looks like Windows";
+                                    Why.Add(Rules.Fix(x.Subject), FakeRootFlag, why);
+                                    Why.Add($"root certificate ({name}): {Rules.Fix(x.Subject)}", FakeRootFlag, why);
+                                }
                                 t.Add(Log.T(when), name, Rules.FlagCol(fl), Rules.Fix(x.Subject), details);
                                 c.Find(when, $"root certificate ({name}): {Rules.Fix(x.Subject)}", details, fl);
                             }
@@ -139,7 +145,13 @@ namespace Spor.Modules
 
         // ---------------- Hidden Settings pages ----------------
 
-        public const string SettingsHiddenFlag = "!settings-hidden";
+        public const string SettingsHiddenFlag = HidingFlag;
+
+        /// <summary>Something hidden from the user or the helper: Settings pages malware hides, an event log cleared, Explorer set so hidden files cannot be shown.</summary>
+        public const string HidingFlag = "!hiding";
+
+        /// <summary>Defender weakened: protection turned off, an exclusion added or changed, exclusions hidden from administrators, an application control policy that can block security software.</summary>
+        public const string DefenderTamperedFlag = "!defender-tampered";
 
         /// <summary>Settings pages malware hides so the user cannot see or undo it (its proxy, Defender, the reset that would remove it).</summary>
         static readonly HashSet<string> EvidencePages = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -346,11 +358,11 @@ namespace Spor.Modules
                             break;
                         }
                     case 1013: text = "Defender detection history deleted"; find = false; if (t.HasValue) purged.Add(t.Value); break;
-                    case 5001: text = "Defender real-time protection turned OFF"; fl.Add("!defender-off"); break;
-                    case 5010: text = "Defender antispyware scanning turned OFF"; fl.Add("!defender-off"); break;
-                    case 5012: text = "Defender antivirus scanning turned OFF"; fl.Add("!defender-off"); break;
+                    case 5001: text = "Defender real-time protection turned OFF"; fl.Add(DefenderTamperedFlag); break;
+                    case 5010: text = "Defender antispyware scanning turned OFF"; fl.Add(DefenderTamperedFlag); break;
+                    case 5012: text = "Defender antivirus scanning turned OFF"; fl.Add(DefenderTamperedFlag); break;
                     // something tried to turn Defender off (Tamper Protection stopped it): an attempt is as telling as success
-                    case 5013: text = "Tamper protection blocked a change: " + Util.Clip(Ev.Field(m, "Changed Value") ?? Ev.Field(m, "Value") ?? m, 140); fl.Add("!defender-off"); break;
+                    case 5013: text = "Tamper protection blocked a change: " + Util.Clip(Ev.Field(m, "Changed Value") ?? Ev.Field(m, "Value") ?? m, 140); fl.Add(DefenderTamperedFlag); break;
                     case 5004: text = "Defender real-time protection configuration changed: " + Util.Clip(Ev.Field(m, "Feature Name") ?? "", 60) + " " + Util.Clip(Ev.Field(m, "Configuration") ?? "", 40); find = false; break;
                     default:   // 5007: only exclusions and protection turned off; signature/config hashes etc. are routine
                         {
@@ -358,13 +370,13 @@ namespace Spor.Modules
                             var ov = Ev.Field(m, "Old value") ?? Ev.Field(m, "Old Value") ?? "";
                             if (Regex.IsMatch(nv + " " + ov, @"\\Exclusions\\", Util.RX))
                             {
-                                fl.Add("!defender-exclusion");
+                                fl.Add(DefenderTamperedFlag);
                                 text = nv.Length > 0 ? "Defender exclusion added or changed: " + nv : "Defender exclusion removed: " + ov;
                                 if (nv.Length > 0 && Rules.Miner(ExcludedProcess(nv), null)) fl.Add(Rules.MinerFlag);   // Processes\wildrig-ng.exe
                             }
                             else if (DefenderOff(nv))
                             {
-                                fl.Add("!defender-off");
+                                fl.Add(DefenderTamperedFlag);
                                 text = "Defender protection setting changed: " + nv;
                             }
                             else { routine++; e.Dispose(); continue; }
@@ -464,7 +476,7 @@ namespace Spor.Modules
             bool denied = false;
             broadExclusions = 0;
             var xt = new Table("@time", "[kind", "<flags", "*exclusion");
-            var flag = new List<string> { "!defender-exclusion" };
+            var flag = new List<string> { DefenderTamperedFlag };
             foreach (var (root, policy) in new[] { (@"SOFTWARE\Microsoft\Windows Defender\Exclusions\", false), (@"SOFTWARE\Policies\Microsoft\Windows Defender\Exclusions\", true) })
             foreach (var kind in new[] { "Paths", "Extensions", "Processes", "IpAddresses", "TemporaryPaths" })
             {
@@ -525,7 +537,7 @@ namespace Spor.Modules
 
         int broadExclusions;
 
-        public const string HiddenExclusionsFlag = "!hidden-exclusions";
+        public const string HiddenExclusionsFlag = DefenderTamperedFlag;
 
         /// <summary>Where HideExclusionsFromLocalAdmins is set: Group Policy, Intune / local settings.</summary>
         static readonly string[] HideExclusionKeys =
@@ -536,7 +548,7 @@ namespace Spor.Modules
 
         // ---------------- Application control policy ----------------
 
-        public const string AppControlFlag = "!app-control-policy";
+        public const string AppControlFlag = DefenderTamperedFlag;
 
         /// <summary>
         /// (pure) The flag of SiPolicy.p7b: created or changed in the time window, or hidden (the WDAC tools that block security
@@ -583,7 +595,7 @@ namespace Spor.Modules
                 var t = e.TimeCreated?.ToUniversalTime();
                 var log = e.Id == 1102 ? "Security" : Ev.P(e, 2) is string s && s.Length > 0 ? s : Util.Clip(Ev.Msg(e), 80);
                 var text = "event log cleared: " + log;
-                var fl = new List<string> { "!log-cleared" };
+                var fl = new List<string> { HidingFlag };
                 lt.Add(Log.T(t), Rules.FlagCol(fl), log);
                 c.Event(t, "LOG", null, text: text, flags: fl);
                 if (fl.Count == 0) c.Find(t, text);

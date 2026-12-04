@@ -41,6 +41,13 @@ namespace Spor.Modules
         /// <summary>(pure) A Run dialog or address bar entry that downloads or runs code (Sus), but not a Windows tool typed alone.</summary>
         internal static bool Typed(string v) => Sus.IsMatch(v ?? "") && !BareTool.IsMatch(v ?? "");
 
+        /// <summary>(pure) A Windows tool typed alone ("cmd", "powershell"): its name ("cmd"), or null. Correlate.RunDialogChain looks at what followed.</summary>
+        internal static string BareToolName(string v)
+        {
+            var m = BareTool.Match(v ?? "");
+            return m.Success ? m.Groups[4].Value.ToLowerInvariant() : null;
+        }
+
         // curl / iwr that only fetch a page to look at it: switches and one URL, nothing saved, piped or run (not wget: wget.exe saves).
         // A switch: a long one that does not save (--output, --remote-name ...), or a single-dash one without "o" (curl -sLO, -o, -OutFile)
         const string NoSave = @"\s+(--(?!(output|output-dir|remote-name|remote-name-all|remote-header-name)\b)[a-z][a-z-]*|-(?![a-z]*o)[a-z]+)";

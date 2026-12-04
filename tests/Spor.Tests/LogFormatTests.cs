@@ -92,8 +92,8 @@ namespace Spor.Tests
         {
             // Column sets the modules use, with the item each line must split into.
             yield return new object[] { new[] { "@time", "[sources", "*file or event", "!status", "=details", "<flags" },
-                new[] { Time, "PF PCA BAM", @"C:\Users\Bob\evil.exe", "unsigned", "PCA: launched", "!double-extension" },
-                @"C:\Users\Bob\evil.exe", new[] { "!double-extension" } };
+                new[] { Time, "PF PCA BAM", @"C:\Users\Bob\evil.exe", "unsigned", "PCA: launched", "!deceptive-name" },
+                @"C:\Users\Bob\evil.exe", new[] { "!deceptive-name" } };
             yield return new object[] { new[] { "@time", "[kind", "*entry", ">program", "!status", "start", "<flags" },
                 new[] { Time, "service", "EvilSvc", @"C:\x\evil.exe", "invalid signature", "auto", "" },
                 "EvilSvc", new string[0] };

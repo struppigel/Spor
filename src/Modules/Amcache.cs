@@ -228,7 +228,11 @@ namespace Spor.Modules
                 if (OrigName.IsMatch(on) && !Regex.Replace(on, @"\.[^.]*$", "").Equals(Regex.Replace(n, @"\.[^.]*$", ""), StringComparison.OrdinalIgnoreCase))
                 {
                     orig = "original name " + on;
-                    if (Rules.Lol.IsMatch("\\" + on)) fl.Add("!renamed-lolbin");
+                    if (Rules.Lol.IsMatch("\\" + on))
+                    {
+                        if (!fl.Contains(Rules.LolbinCopyFlag)) fl.Add(Rules.LolbinCopyFlag);
+                        if (p.Length > 0) Why.Add(p, Rules.LolbinCopyFlag, "Windows tool " + on + " under another name");
+                    }
                 }
                 var disp = p.Length > 0 ? Rules.Fix(c.RealCase(p)) : n;
                 if (sha.Length > 0 && p.Length > 0) c.AmSha1[disp] = sha;
@@ -269,7 +273,7 @@ namespace Spor.Modules
                 }
             }
 
-            var odd = new List<(DateTime T, string P, List<string> F, string I)>();
+            var odd = new List<(DateTime T, string P, List<string> F, string I, bool Quiet)>();
             foreach (var e in drv)
             {
                 bool inbox = Convert.ToInt32(e.G("DriverInBox") ?? 0) == 1;
@@ -281,18 +285,23 @@ namespace Spor.Modules
                 bool outside = !DrvFolder.IsMatch(p);
                 int dr = db.Run(e);
                 bool dscan = dr > 0 && db.Runs[dr - 1].Count >= o.Batch;
-                var fl = new List<string>();
-                if (uns) fl.Add("!unsigned");
-                if (outside) fl.Add("!outside-driver-folders");
-                fl.AddRange(Rules.DriverFlags(p, Rules.VulnerableDrivers));   // a known vulnerable driver, a random-looking name
+                // !suspicious-driver with its reasons (Why): unsigned, outside the driver folders, a random-looking name; !vulnerable-driver
+                var reasons = new List<(string Flag, string Reason)>();
+                if (uns) reasons.Add((Rules.SuspiciousDriverFlag, Rules.DriverUnsigned));
+                if (outside) reasons.Add((Rules.SuspiciousDriverFlag, Rules.DriverOutside));
+                var byName = Rules.DriverFlagReasons(p, Rules.VulnerableDrivers);   // a known vulnerable driver, a random-looking name
+                reasons.AddRange(byName);
+                Why.Add(p, reasons.Where(r => r.Reason != null));
+                var fl = reasons.Select(r => r.Flag).Distinct().ToList();
                 var info = $"{Short(e.S("DriverCompany"), 40)}, {Short(e.S("Product"), 40)} {Short(e.S("DriverVersion"), 20)}".Trim(' ', ',');
                 var sha = Sha(e.G("DriverId"));
                 if (sha.Length > 0) c.AmSha1[Rules.Fix(c.RealCase(p))] = sha;
-                // a well-known publisher's driver outside the driver folders: its timeline line without the flag (no SUMMARY line)
-                bool quiet = Rules.Whitelist && fl.All(x => x == "!outside-driver-folders") && outside && Rules.InInstallFolder(p) && c.ByTrustedSigner(p);
+                // a well-known publisher's driver outside the driver folders, and nothing else: its timeline line without the flag (no
+                // SUMMARY line)
+                bool quiet = Rules.Whitelist && outside && !uns && byName.Count == 0 && Rules.InInstallFolder(p) && c.ByTrustedSigner(p);
                 var evFl = quiet ? new List<string>() : fl;
                 if (!dscan) c.Event(e.Time, "DRV", p, info, evFl);
-                if (fl.Count > 0) odd.Add((e.Time, p, fl, info));
+                if (fl.Count > 0) odd.Add((e.Time, p, fl, info, quiet));
             }
 
             c.Out.Comment($"Read via {how}: {files.Count} file entries ({nopath} without path), {drv.Count} driver entries.");
@@ -305,7 +314,7 @@ namespace Spor.Modules
                 var f = c.F(x.P);
                 dt.Add(Log.T(x.T), f.Status, Rules.FlagCol(x.F), f.Path, x.I);
                 // a driver of a well-known publisher outside the driver folders (anti-cheat, VPN, Google Drive): listed here, no SUMMARY line
-                if (Rules.Whitelist && x.F.All(fl => fl == "!outside-driver-folders") && Rules.InInstallFolder(x.P) && c.ByTrustedSigner(x.P)) continue;
+                if (x.Quiet) continue;
                 c.Find(x.T, f.Path, "driver; Amcache entry written", x.F);
             }
             dt.WriteTo(c.Out);

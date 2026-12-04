@@ -329,7 +329,7 @@ namespace Spor.Tests
         public void RunnableShortcutTargets(string target, bool runnable) => Assert.Equal(runnable, Usb.Runnable(target));
     }
 
-    /// <summary>!double-extension: report.pdf.lnk is normal where Windows and Office write shortcuts named after the file they open.</summary>
+    /// <summary>!deceptive-name for a double extension: report.pdf.lnk is normal where Windows and Office write shortcuts named after the file they open.</summary>
     public class DoubleExtensionTests
     {
         [Theory]
@@ -341,7 +341,8 @@ namespace Spor.Tests
         [InlineData(@"C:\Users\anna\AppData\Roaming\Microsoft\Windows\Recent\report.docx.lnk", false)]
         [InlineData(@"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Readme.txt.lnk", false)]
         [InlineData(@"\VOLUME{01d0-1234abcd}\USERS\ANNA\APPDATA\ROAMING\MICROSOFT\OFFICE\RECENT\X.PPTX.LNK", false)]   // Prefetch's form
-        public void Flag(string path, bool flagged) => Assert.Equal(flagged, Rules.Flags(path).Contains("!double-extension"));
+        public void Flag(string path, bool flagged) =>
+            Assert.Equal(flagged, Rules.FlagReasons(path).Any(r => r.Flag == Rules.DeceptiveNameFlag && r.Reason.StartsWith("double extension")));
     }
 
     /// <summary>Backdated files (old whole-second times, recent NTFS change time): installer batches vs. single files.</summary>

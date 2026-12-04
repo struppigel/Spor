@@ -6,7 +6,7 @@
     <LangVersion>latest</LangVersion>
     <AssemblyName>Spor</AssemblyName>
     <RootNamespace>Spor</RootNamespace>
-    <Version>0.15.0</Version>
+    <Version>0.16.0</Version>
     <!-- Version info shown in Explorer > Properties > Details. AssemblyTitle is the "File description". -->
     <Product>Spor</Product>
     <AssemblyTitle>Spor - forensic triage for malware removal helpers</AssemblyTitle>
@@ -113,6 +113,21 @@
   <!-- Well-known publishers (Rules.TrustedSigners) -->
   <ItemGroup>
     <EmbeddedResource Include="resources/publishers.txt" LogicalName="Spor.publishers.txt" />
+  </ItemGroup>
+
+  <!-- Remote access tools by signer and product (RemoteAccess.Tools) -->
+  <ItemGroup>
+    <EmbeddedResource Include="resources/rmm.txt" LogicalName="Spor.rmm.txt" />
+  </ItemGroup>
+
+  <!-- Known-bad signers (Rules.BadSigners) -->
+  <ItemGroup>
+    <EmbeddedResource Include="resources/badsigners.txt" LogicalName="Spor.badsigners.txt" />
+  </ItemGroup>
+
+  <!-- Jump list AppIDs of apps with their own AppUserModelID (AppId.List) -->
+  <ItemGroup>
+    <EmbeddedResource Include="resources/appids.txt" LogicalName="Spor.appids.txt" />
   </ItemGroup>
 
   <!-- Vulnerable signed drivers (Rules.VulnerableDrivers) -->

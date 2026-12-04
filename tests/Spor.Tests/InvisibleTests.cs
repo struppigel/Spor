@@ -28,7 +28,8 @@ namespace Spor.Tests
         public void Flag(string path, bool flagged) => Assert.Equal(flagged, Rules.Flags(path).Contains(Rules.InvisibleFlag));
 
         [Fact]
-        public void BidiStaysRlo() => Assert.Contains("!RLO", Rules.Flags("E:\\doc\u202Efdp.exe"));
+        public void BidiStaysRlo() =>
+            Assert.Contains(Rules.FlagReasons("E:\\doc\u202Efdp.exe"), r => r.Flag == Rules.DeceptiveNameFlag && r.Reason.Contains("<RLO>"));
 
         [Fact]
         public void OddCharsOnlyForHidingCharacters()

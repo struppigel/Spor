@@ -125,8 +125,8 @@ namespace Spor.Tests
         [Theory]
         [InlineData(@"C:\Windows\System32\drivers\iqvw64e.sys", "!vulnerable-driver")]
         [InlineData(@"C:\Only for\CH32\iqvw64.sys", "!vulnerable-driver")]
-        [InlineData(@"C:\Windows\System32\drivers\ksllxnqs.sys", "!random-name")]
-        [InlineData(@"C:\Windows\System32\drivers\aavkswsq.sys", "!random-name")]
+        [InlineData(@"C:\Windows\System32\drivers\ksllxnqs.sys", "!suspicious-driver")]
+        [InlineData(@"C:\Windows\System32\drivers\aavkswsq.sys", "!suspicious-driver")]
         public void DriversThatAreEvidence(string path, string flag) => Assert.Contains(flag, Rules.Flags(path));
 
         [Theory]
@@ -134,7 +134,8 @@ namespace Spor.Tests
         [InlineData(@"C:\Windows\System32\drivers\qhemhlne.sys")]
         [InlineData(@"C:\Windows\System32\drivers\ukvdwtqj.sys")]
         [InlineData(@"C:\Windows\System32\drivers\cvkznfzm.sys")]
-        public void ARandomLowerCaseDriverName(string path) => Assert.Contains("!random-name", Rules.Flags(path));
+        public void ARandomLowerCaseDriverName(string path) =>
+            Assert.Contains(Rules.FlagReasons(path), r => r.Flag == Rules.SuspiciousDriverFlag && r.Reason == Rules.RandomDriverName);
 
         [Theory]
         [InlineData(@"C:\Windows\System32\drivers\mbam.sys")]
@@ -155,7 +156,7 @@ namespace Spor.Tests
         public void DriversThatAreNot(string path)
         {
             Assert.DoesNotContain("!vulnerable-driver", Rules.Flags(path));
-            Assert.DoesNotContain("!random-name", Rules.Flags(path));
+            Assert.DoesNotContain(Rules.SuspiciousDriverFlag, Rules.Flags(path));
         }
 
         [Theory]

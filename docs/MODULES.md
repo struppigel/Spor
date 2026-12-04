@@ -74,12 +74,23 @@ Every file gets a score and Spor lists files with a score of 3 or more, most sus
 The journal is a ring buffer. On a busy PC it may only go back a few hours. The log says how far back it goes.
 Files in Windows Update's download folder (`C:\Windows\SoftwareDistribution`) are counted, not listed: its packages keep the times they were built with (`-nowhitelist` lists them).
 
+Spor 0.16.0, installs and bursts (the whitelist on):
+
+* **Install fold.** A file in an installed program's folder (an Uninstall key's `InstallLocation`, `DisplayIcon` or uninstaller folder, not under Windows) whose times were set from 30 minutes before to 5 minutes after the key was written is part of the install: an MSI writes its files with the times of the package (LibreOffice: 465 `.jar`, `.py` and `.dll` files). Such files are one comment per install, `Hidden: N files with package timestamps written during the install of <name> into <folder>, e.g. ...`, and one unflagged `STP` timeline line; `-nowhitelist` lists them. Never folded: a file in a drop location or with a strong flag of its own.
+* **Burst fold.** 10 or more files with set times under one folder (one level below AppData\Local|Roaming, ProgramData, Program Files or a profile, else two below the drive) within 5 minutes are one flagged timeline line, `+N more files with set times under <folder> within 5 minutes`, so one SUMMARY line; this section still lists every file. A file in a drop location, with a strong flag of its own, or a program or library without a valid signature keeps its own line.
+
 ## downloads
 
 Browser download history of Chrome, Edge, Brave, Vivaldi, Opera, Yandex and Firefox, with the URL and the page the download came from.
 Also files opened in Explorer (also from CD, ISO, USB and network drives), `file:///` entries in WebCache, mounted ISO, IMG and VHD files, and the WinRAR and 7-Zip history.
 Browser extensions loaded unpacked or from the command line get `!unpacked-extension`; an NW.js app (a folder with `package.json` and no `manifest.json`, loaded from the command line: RPG Maker and other games keep a Chromium profile of their own) is counted, not listed (`-nowhitelist` lists it).
 WebCache writes many entries at once (5 or more files of one user with the same second): such a time is marked `WebCache batch of N entries, not the open time`, and the timeline uses it only for a file without an open time of its own. Download URLs over 250 characters (signed links) are cut with `…`.
+
+Spor 0.16.0 (integration plan items 8c and 8d):
+
+* **Jump lists** (`AppData\Roaming\Microsoft\Windows\Recent\AutomaticDestinations`, `CustomDestinations` of every profile, written in the time window): the files programs opened, with the last time (DestList formats 1, 3, 4 and 6; format 6 is Windows 11's), how often, pinned, and the PC an entry was made on when it is another one. Listed like Explorer's Recent files: executables, scripts, archives, disk images, and anything on a CD/DVD, removable drive, network share or in an archive tool's temp folder; an app's own tasks (custom lists) only from a drop location or random-named folder. At most 30 per jump list. `app` is the program the jump list belongs to: Windows names a jump list by a CRC-64 of the program's path (its AppID; Hexacorn's calculation, with System32, SysWOW64, Windows, Program Files and Program Files (x86) as known-folder GUIDs), so Spor computes the AppIDs of the programs Prefetch, Amcache, BAM and ShimCache saw (also before the time window) and of the running ones, and names the jump lists they wrote. Windows writes the AppID without leading zeros (15 digits and fewer happen). Apps that set their own AppUserModelID (Store apps, browsers, Office) keep the AppID, unless `Spor.appids.txt` next to `Spor.exe` names it (`appid|description` per line, the format of Eric Zimmerman's `AppIDs.txt`). Timeline: `JMP` (a file with an `OPN` line at the same time is one line with both sources).
+* **Open and Save dialogs** (`ComDlg32\OpenSavePidlMRU` per file type, `LastVisitedPidlMRU`): the files chosen, listed like the jump lists' files (only the newest one per type has a time), and the folder each program last used when it is one ShellBags list. Timeline: `DLG`.
+* **ShellBags** (`BagMRU` in each user's `UsrClass.dat`): folders users browsed in Explorer, also deleted ones, when they are network shares or WebDAV, an archive tool's or Temp's extraction folders, or random-named or punctuation-only folders (not Downloads, Desktop or Documents themselves: everybody browses them). Folders below Windows' known folders by GUID (Downloads opened from the navigation pane) are not followed yet. At most 200, newest first. Timeline: `BAG`.
 
 ## software
 
@@ -96,23 +107,23 @@ The timeline has one `INS` line per install: a Windows Installer event is left o
 ## persistence
 
 Run keys, services, scheduled tasks, Startup folders and WMI subscriptions, each with the time it was created or changed.
-TypeLib registrations that run a scriptlet, a URL or a script, or a per-user one that overrides the machine one (`!typelib-hijack`); per-user ones written in the time window are listed, older ones counted.
+TypeLib registrations that run a scriptlet, a URL or a script, or a per-user one that overrides the machine one (`!com-hijack` (TypeLib)); per-user ones written in the time window are listed, older ones counted.
 PowerShell profiles (every one is listed; `!ps-profile` when a line downloads or runs code or starts a file in a drop location). A hypervisor launcher outside Windows and Program Files started by a Run value, service or task gets `!hidden-vm`.
 Also service installs (System event 7045) and the Task Scheduler events, which still show deleted tasks.
 Programs outside Windows and Program Files are checked for DLL side-loading like in `files`; the DLLs are listed as `module:` lines under the entry, flagged `!sideload`.
 Hidden from the task list (`-nowhitelist` lists them, the comment counts them): Microsoft tasks that run trusted programs; tasks whose every action runs a program validly signed by one well-known publisher (`resources/publishers.txt`) in Windows, Program Files or ProgramData, with harmless arguments and no side-loaded DLL; the Windows tasks `Location\Notifications` and `UpdateOrchestrator\USO_UxBroker` when their System32 program is gone (removed by feature updates); and `Security\Pwdless\IntelligentPwdlessTask`, which only SYSTEM can read; the Windows tasks `SMB\UninstallSMB1ClientTask` and `...ServerTask` when they run System32's PowerShell with exactly their script in System32 (scope `script-task`).
-Tasks are also read from the Task Scheduler's registry cache (`HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache`): a task registered there without a file in `System32\Tasks` is listed from its `Actions` value (time = registry key written), and a task whose `Tree` key has no `SD` value is hidden from Task Scheduler and `schtasks` (Tarrask); both get `!ghost-task` when they run a program on disk that is not trusted (the others, also leftovers whose program is gone, are counted). A task name left without its task data (`Tasks\{Id}`) is a removed task's leftover that cannot run: listed with the context flag `!task-leftover` when it is outside `\Microsoft\` or its key was written in the time window (a trace of a past infection or its cleanup), counted otherwise (Windows upgrades leave such `\Microsoft\` names); Autodetect sees every name, so a known family's leftover is still `!known-malware`. A task under `\Microsoft\` or by Microsoft that runs a program without a valid signature gets `!fake-windows-task`. Programs named like Windows' own processes outside Windows' folders get `!system-name`, command lines of cryptominers `!miner`. A `cmd /c` that only deletes files (OneDrive's `Delete Cached Update Binary` RunOnce values) or starts one program validly signed by a well-known publisher is not `!suspicious`.
+Tasks are also read from the Task Scheduler's registry cache (`HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache`): a task registered there without a file in `System32\Tasks` is listed from its `Actions` value (time = registry key written), and a task whose `Tree` key has no `SD` value is hidden from Task Scheduler and `schtasks` (Tarrask); both get `!hidden-task` (registry-only or descriptor deleted) when they run a program on disk that is not trusted (the others, also leftovers whose program is gone, are counted). A task name left without its task data (`Tasks\{Id}`) is a removed task's leftover that cannot run: listed with the context flag `!task-deleted` (leftover in the registry) when it is outside `\Microsoft\` or its key was written in the time window (a trace of a past infection or its cleanup), counted otherwise (Windows upgrades leave such `\Microsoft\` names); Autodetect sees every name, so a known family's leftover is still `!known-malware`. A task under `\Microsoft\` or by Microsoft that runs a program without a valid signature gets `!poses-as` (task posing as Windows'). Programs named like Windows' own processes outside Windows' folders get `!poses-as` (named like a Windows process), command lines of cryptominers `!miner`. A `cmd /c` that only deletes files (OneDrive's `Delete Cached Update Binary` RunOnce values) or starts one program validly signed by a well-known publisher is not `!suspicious`.
 
 ## processes
 
-Programs running now that run from outside Windows and Program Files (or from a user-writable folder inside them), are not validly signed, are a LOLBin or interpreter with suspicious arguments, or have an unsigned module from outside Windows and Program Files loaded. Each with its parent chain (4 levels), its command line, and the unsigned modules as `module:` lines. The program is checked for DLL side-loading (`!sideload`) and renaming (`!renamed-program`). A program whose parent chain contains a proxy-execution launcher (`forfiles /c`, `pcalua -a`, `conhost --headless`, `cmd /c call`, ...) gets `!proxy-exec`. Programs installed per user and validly signed by a well-known publisher are counted, not listed (`-nowhitelist` lists them), and so is `cmd.exe` started by Chrome, Edge or Brave for an extension's native-messaging host (`cmd /d /s /c ""<host>" chrome-extension://..."` with the browser's pipes) validly signed by a well-known publisher in Windows or Program Files. Each listed process is also in the timeline (`PROC`) at its start time. An unsigned module from outside Windows and Program Files that is named like a DLL in System32 and forwards most of its exports (a proxy of Windows' `version.dll` planted in Downloads) gets `!sideload` whatever loaded it, with a SUMMARY line. A program named like one of Windows' processes outside Windows' folders gets `!system-name`, a miner's command line `!miner`. Spor only reads the process list and the module lists; it does not open the processes' memory.
+Programs running now that run from outside Windows and Program Files (or from a user-writable folder inside them), are not validly signed, are a LOLBin or interpreter with suspicious arguments, or have an unsigned module from outside Windows and Program Files loaded. Each with its parent chain (4 levels), its command line, and the unsigned modules as `module:` lines. The program is checked for DLL side-loading (`!sideload`) and renaming (`!renamed-program`). A program whose parent chain contains a proxy-execution launcher (`forfiles /c`, `pcalua -a`, `conhost --headless`, `cmd /c call`, ...) gets `!proxy-exec`. Programs installed per user and validly signed by a well-known publisher are counted, not listed (`-nowhitelist` lists them), and so is `cmd.exe` started by Chrome, Edge or Brave for an extension's native-messaging host (`cmd /d /s /c ""<host>" chrome-extension://..."` with the browser's pipes) validly signed by a well-known publisher in Windows or Program Files. Each listed process is also in the timeline (`PROC`) at its start time. An unsigned module from outside Windows and Program Files that is named like a DLL in System32 and forwards most of its exports (a proxy of Windows' `version.dll` planted in Downloads) gets `!sideload` whatever loaded it, with a SUMMARY line. A program named like one of Windows' processes outside Windows' folders gets `!poses-as` (named like a Windows process), a miner's command line `!miner`. Spor only reads the process list and the module lists; it does not open the processes' memory.
 
 ## defender
 
 Defender detections, actions, setting changes like exclusions or real-time protection turned off, and tamper protection events.
 Files that Defender looked up in the cloud (MPLog), the current exclusions, and cleared event logs.
-`HideExclusionsFromLocalAdmins` set gets `!hidden-exclusions`; a `System32\CodeIntegrity\SiPolicy.p7b` (a WDAC policy, not Windows' own `.cip` files) is listed, with `!app-control-policy` when new or hidden.
-A detection's command line that Defender also recorded cut short is listed once, whole. A detection of a miner's command line and a process exclusion of a miner program get `!miner`. Files under a broad path exclusion (a drive, `Users`, a profile, `Windows`, `Program Files`, `ProgramData`) do not get `!in-defender-exclusion`; a comment counts such exclusions. A self-signed root named like Windows' own gets `!fake-root`.
+`HideExclusionsFromLocalAdmins` set gets `!defender-tampered` (hidden exclusions); a `System32\CodeIntegrity\SiPolicy.p7b` (a WDAC policy, not Windows' own `.cip` files) is listed, with `!defender-tampered` (application control policy) when new or hidden.
+A detection's command line that Defender also recorded cut short is listed once, whole. A detection of a miner's command line and a process exclusion of a miner program get `!miner`. Files under a broad path exclusion (a drive, `Users`, a profile, `Windows`, `Program Files`, `ProgramData`) do not get `!in-defender-exclusion`; a comment counts such exclusions. A self-signed root named like Windows' own gets `!poses-as` (root certificate named like Windows').
 
 ## clickfix
 
@@ -124,6 +135,15 @@ The Run dialog history (RunMRU), the Explorer address bar (TypedPaths, also used
 
 Webcam and microphone use per program.
 Traces of remote access tools: AnyDesk, TeamViewer, ScreenConnect, Splashtop, Radmin and Atera. NetSupport, MeshAgent and RustDesk configs are found by their content, so renamed copies are found too.
+
+Spor 0.16.0, "Remote access tools by signer, product and files": every program a service, task, Run entry, Startup item or running process starts, also the trusted ones other sections hide, is matched against `resources/rmm.txt` (signer and version information; `Spor.rmm.txt` next to `Spor.exe` replaces it): remote control and RMM tools (ConnectWise, SimpleHelp, Action1, Datto, NinjaOne, UltraVNC, ...) and tools that share USB or serial devices over the network (USB Network Gate, FlexiHub, VirtualHere, ...). A rebranded tool is found by the files in its folder (ControlR: `Bitbound.SimpleMessenger.dll` or its own `*.Libraries.Signalr.Client.dll`, or `*.Agent.Common.dll` or an Avalonia `DesktopClient\` together with a SignalR client; not by signer: ControlR's own builds are signed with a DigiCert certificate, rebranded kits with anything). Each tool is one line with the context flag `!remote-access`; `!suspicious-rmm` when a remote tool runs under other names (none of its names in its path or service names, like ControlR as `C:\Program Files\Microsoft\MSCVC\islass.exe`, or a NetSupport `client32.exe` in `ProgramData\<word>\Packages\`) or when two different remote tools were installed within 24 hours (attackers stack them). An installed program of a tool (Uninstall key) whose program was not found is listed too.
+
+Spor 0.16.0, settings and traces of RMM tools attackers install (in "Remote access tools", context `!remote-access`):
+
+* **SimpleHelp** (`JWrapper-Remote Access` in ProgramData and in each user's Roaming folder): the server lines of `JWAppsSharedConfig\serviceconfig.xml` (`<ConnectTo ...`), the addresses the client connected to (file names in `JWAppsSharedConfig\hash.repository\urls\`, `http__<address>__<port>`), `sg_servers` from a `simplegateway.service` file (abused builds; hex-encoded values decoded), the service `Remote Access Service` and its Safe Mode entry `SafeBoot\Network\Remote Access Service`.
+* **Datto RMM** (`CentraStage`): the newest server from `CsConnection: Logging in to CS <host>:<port>` lines in `CentraStage\log.txt` and `archives\`, the device UID (`HKLM\SOFTWARE\CentraStage`, values named `*uid*`); as presence only (not read; a user's folder holds saved RDP passwords): the config folders in the system profile, each user's `AppData\Local` and ProgramData, the `CentraStage` Run entry, the `cag:` URL handler.
+* **Action1** (`%WinDir%\Action1`, service `Action1 Agent`): the scripts an Action1 admin ran (`scripts\Run_Command_*`, `Run_PowerShell_*`) and the deployed packages (`package_downloads`) with their times (timeline `RMM`), remote sessions (`agent1_remote.exe`), and the installer URL with the organization ID (`app.action1.com/agent/<id>/...`) when a download on the timeline shows it. Action1 keeps no server or account in a config file.
+* **UltraVNC**: whether `ultravnc.ini` sets a full-control (`passwd`) and a view-only password (`passwd2`), never their values; the ini of the default install folders, any in ProgramData, and the one next to every `winvnc.exe` Spor saw (portable copies).
 
 ## network
 
@@ -159,7 +179,7 @@ A flagged file gets `!patched-app` on all its timeline lines (a prefetch `loaded
 Not in the default profile; run it with the `usb` or `all` profile. For USB worms, which hide the user's files in a hidden folder (often named with a no-break space or another invisible character) and put a shortcut with a folder icon in their place.
 
 * **Drives**: every drive with type, bus (USB hard disks report as fixed drives; the bus tells them apart), vendor and product, label, file system, volume serial and size
-* **Contents**: removable and USB drives are listed in full (up to 2000 items and 8 folder levels per drive), network drives their root only, without hashes and streams (reading files would go over the network; a share that does not answer in 15 s is "not reachable"), other drives their root and the root folders that are hidden, system or oddly named (not Windows' own, such as `$Recycle.Bin` or `ProgramData`). A USB disk over 256 GB (media and backup disks) gets that root listing too, but is checked like a USB drive: `!hidden-system` (except Windows' own root folders, as it may have been a PC's system disk), and timeline lines of its files say `on USB drive`. The system drive lists only its flagged root items (programs, scripts and shortcuts get `!root-program`) and the contents of root folders with invisible or oddly edged names: its hidden root folders are a PC maker's or a tool's own (`C:\OEM`, `C:\Intel`) and would fill the 2000 items with log files. Each item with its attributes in words, created and modified times and its alternate data streams. Invisible characters are shown as `<U+XXXX>`, also spaces at the start or end of a name and dots at its end. Every file goes to FILES (hash, signature, version). New flagged files go to the timeline (`NEW`), other flagged items to SUMMARY.
+* **Contents**: removable and USB drives are listed in full (up to 2000 items and 8 folder levels per drive), network drives their root only, without hashes and streams (reading files would go over the network; a share that does not answer in 15 s is "not reachable"), other drives their root and the root folders that are hidden, system or oddly named (not Windows' own, such as `$Recycle.Bin` or `ProgramData`). A USB disk over 256 GB (media and backup disks) gets that root listing too, but is checked like a USB drive: `!usb-worm` (hidden system item) (except Windows' own root folders, as it may have been a PC's system disk), and timeline lines of its files say `on USB drive`. The system drive lists only its flagged root items (programs, scripts and shortcuts get `!root-program`) and the contents of root folders with invisible or oddly edged names: its hidden root folders are a PC maker's or a tool's own (`C:\OEM`, `C:\Intel`) and would fill the 2000 items with log files. Each item with its attributes in words, created and modified times and its alternate data streams. Invisible characters are shown as `<U+XXXX>`, also spaces at the start or end of a name and dots at its end. Every file goes to FILES (hash, signature, version). New flagged files go to the timeline (`NEW`), other flagged items to SUMMARY.
 * **autorun.inf** on every drive root: each `[section] key=value` line, and the files that `open`, `shellexecute`, `shell\<verb>\command` and `icon` name (hashed). ANSI files keep their no-break spaces. A folder named autorun.inf is shown as an autorun "vaccine".
 * **Shortcuts** (.lnk, .url) found in the listing: target with status, arguments, icon (path,index, with "folder icon" / "document icon" / "drive icon"), working folder, window state, description, the PC the shortcut was made on (tracker block), the target's volume, and where the target was read: link info, environment block, item list (shell items, as crafted worm shortcuts have it) or relative path. Files named in the arguments are hashed.
 * **Explorer settings**: per user Hidden, HideFileExt, ShowSuperHidden; the Explorer policies NoDriveTypeAutoRun, NoAutorun, NoFolderOptions, HonorAutorunSetting; `SHOWALL\CheckedValue`
@@ -196,17 +216,18 @@ What each flag means: LOG-FORMAT.md. Flags from the file name are set wherever a
 
 | Flag | Set by |
 |---|---|
-| `!lolbin`, `!double-extension`, `!in-folder-named-like-file`, `!RLO`, `!invisible-char`, `!log-syntax-in-name` | every module, from the file name |
-| `!usb-worm-lnk`, `!disguised-icon`, `!autorun`, `!hidden-system`, `!clsid-folder`, `!ads`, `!explorer-hiding` | `usb` |
-| `!renamed-lolbin` | `amcache` |
-| `!outside-driver-folders` | `amcache`, `persistence` (driver services) |
+| `!lolbin`, `!deceptive-name` (double extension, folder named like a file, log syntax in the name, right-to-left override, invisible character) | every module, from the file name |
+| `!usb-worm` (shortcut, autorun, hidden system item), `!disguised-icon`, `!clsid-folder`, `!ads`, `!hiding` (Explorer settings) | `usb` |
+| `!lolbin-copy` (a Windows tool under another name) | `amcache` |
+| `!suspicious-driver` (unsigned, outside the driver folders) | `amcache`, `persistence` (driver services) |
 | `!unsigned` | `amcache` (drivers), `persistence` (auto-start services, scheduled tasks) |
-| `!renamed-persisted`, `!hidden-task`, `!ghost-task`, `!fake-windows-task`, `!new-service`, `!task-deleted`, `!task-leftover`, `!startup-item` | `persistence` |
-| `!system-name` | timeline, `persistence`, `processes`, `exec` (ShimCache), `network`, `drops` |
-| `!fake-root` | `defender` |
+| `!renamed-persisted`, `!hidden-task` (also registry-only or descriptor deleted), `!poses-as` (task posing as Windows'), `!new-service`, `!task-deleted` (also leftover in the registry), `!startup-item` | `persistence` |
+| `!poses-as` (named like a Windows process) | timeline, `persistence`, `processes`, `exec` (ShimCache), `network`, `drops` |
+| `!poses-as` (root certificate named like Windows') | `defender` |
 | `!miner` | `processes`, `persistence`, `defender` (exclusions, detections) |
-| `!vulnerable-driver`, `!random-name` | every module, from a driver's file name (`amcache`, `persistence`, timeline) |
+| `!vulnerable-driver`, `!suspicious-driver` (random-looking name) | every module, from a driver's file name (`amcache`, `persistence`, timeline) |
 | `!remote-access` | `remote`, `network` (DNS cache) |
+| `!suspicious-rmm` | `remote` |
 | `!account-change` | `accounts` |
 | `!history-deleted` | `defender` |
 | `!disk-image` | `downloads` |
@@ -214,12 +235,12 @@ What each flag means: LOG-FORMAT.md. Flags from the file name are set wherever a
 | `!reset-hook`, `!reset-config` | `persistence` (Reset and setup hooks) |
 | `!new-in-windows` | `files` |
 | `!local-proxy`, `!proxy` | `network` (Proxy settings) |
-| `!root-cert`, `!custom-root`, `!settings-hidden`, `!settings-changed` | `defender` |
+| `!root-cert`, `!custom-root`, `!hiding` (Settings pages), `!settings-changed` | `defender` |
 | `!unpacked-extension`, `!dev-mode` | `downloads` (Browser extensions) |
 | `!drop-group` | `drops` |
-| `!invalid-signature` | every module, when a file's signature is checked (the `[Signature]` SUMMARY lines) |
+| `!invalid-signature`, `!known-bad-signer` | every module, when a file's signature is checked (the `[Signature]` SUMMARY lines) |
 | `!patched-app` | `patched` |
-| `!interpreter-outside` | `persistence`, `processes` |
+| `!runtime-loader` (interpreter outside) | `persistence`, `processes` |
 | `!abused-tld` (hint) | `downloads` |
 | `!root-program` (hint) | `usb` |
 | `!defender-detected`, `!in-defender-exclusion` | `defender` (on every timeline line of the file) |
@@ -234,9 +255,9 @@ What each flag means: LOG-FORMAT.md. Flags from the file name are set wherever a
 | `!injection-host` | `prefetch`, `processes` |
 | `!kept-despite-warning` | `downloads` |
 | `!from-web`, `!msi-script-action` | `software` |
-| `!com-hijack`, `!typelib-hijack`, `!ps-profile`, `!hidden-vm` | `persistence` |
-| `!hidden-exclusions`, `!app-control-policy` | `defender` |
-| `!defender-off`, `!defender-exclusion`, `!not-removed`, `!log-cleared` | `defender` |
+| `!com-hijack` (also TypeLib), `!ps-profile`, `!hidden-vm` | `persistence` |
+| `!defender-tampered` (hidden exclusions, application control policy) | `defender` |
+| `!defender-tampered` (protection off, exclusion), `!not-removed`, `!hiding` (event log cleared) | `defender` |
 | `!suspicious` | `clickfix`, `persistence`, `processes` |
 | `!webdav-payload` | `clickfix` (WebDAV client cache), every module from a path on a WebDAV share |
 | `!hidden-account` | `accounts` |

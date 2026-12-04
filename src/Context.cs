@@ -198,10 +198,20 @@ namespace Spor
         public string U(string user) => MultiUser && !string.IsNullOrEmpty(user) ? "[" + user + "] " : "";
 
         /// <summary>A timeline event; returns it, or null when it is older than the time window (not added).</summary>
+        /// <summary>
+        /// Paths of events before the time window or without a time (not on the timeline): a program a module saw run long ago still
+        /// names its jump lists (Downloads, AppId).
+        /// </summary>
+        public readonly HashSet<string> OlderPaths = new HashSet<string>(Util.IC);
+
         public TEvent Event(DateTime? t, string src, string path, string extra = null, List<string> flags = null, string text = null, bool noHash = false,
                           List<(string Key, string Value)> more = null, int? pid = null)
         {
-            if (!t.HasValue || t.Value < Since) return null;
+            if (!t.HasValue || t.Value < Since)
+            {
+                if (path != null) OlderPaths.Add(path);
+                return null;
+            }
             var e = new TEvent { T = t.Value, Src = src, Path = path, Text = text, Extra = extra, Flags = flags, NoHash = noHash, More = more, Pid = pid };
             Events.Add(e);
             return e;
@@ -378,10 +388,50 @@ namespace Spor
             if (systemNames.TryGetValue(real, out var r)) return r;
             string sig = null;
             try { if (System.IO.File.Exists(real)) sig = Signature.Check(real).Status; } catch { }
-            return systemNames[real] = Rules.SystemName(real, sig);
+            var d = systemNames[real] = Rules.SystemName(real, sig);
+            if (d != null) { Why.Add(real, Rules.PosesAsFlag, d); if (real != p) Why.Add(p, Rules.PosesAsFlag, d); }
+            return d;
         }
 
-        /// <summary>The flags of a file with !lolbin-copy and !system-name added when LolbinCopy / SystemName find one (a new list).</summary>
+        readonly Dictionary<string, string> posesAs = new Dictionary<string, string>(Util.IC);
+
+        /// <summary>
+        /// !poses-as for a persisted or running program, cached: named like Windows' own processes (SystemName), or a Masquerade reason
+        /// (named close to them, version information that poses as Microsoft, another vendor's folder). Every reason goes to Why, and
+        /// the file's timeline lines get the flag too (MarkPath). The first reason, or null.
+        /// </summary>
+        public string PosesAs(string p)
+        {
+            if (string.IsNullOrEmpty(p) || !Rules.DrivePath.IsMatch(p)) return null;
+            var real = RealCase(p);
+            if (posesAs.TryGetValue(real, out var r)) return r;
+            var reasons = new List<string>();
+            if (SystemName(real) is string exact) reasons.Add(exact);
+            else
+            {
+                string signer = null, company = null, product = null, desc = null;
+                bool valid = false;
+                try
+                {
+                    if (System.IO.File.Exists(real))
+                    {
+                        if (Signature.Applies(real))
+                        {
+                            var sg = Signature.Check(real);
+                            signer = sg.Signer; valid = sg.Valid;
+                        }
+                        (company, product, desc) = Signature.Meta(real);
+                    }
+                }
+                catch { }
+                reasons.AddRange(Masquerade.Reasons(real, signer, valid, company, product, desc));
+            }
+            foreach (var x in reasons) { Why.Add(real, Rules.PosesAsFlag, x); if (real != p) Why.Add(p, Rules.PosesAsFlag, x); }
+            if (reasons.Count > 0) MarkPath(real, Rules.PosesAsFlag);
+            return posesAs[real] = reasons.FirstOrDefault();
+        }
+
+        /// <summary>The flags of a file with !lolbin-copy and !poses-as (SystemName) added when LolbinCopy / SystemName find one (a new list).</summary>
         public List<string> WithLolbinCopy(string p, IEnumerable<string> flags)
         {
             var f = (flags ?? Enumerable.Empty<string>()).ToList();
@@ -410,6 +460,41 @@ namespace Spor
                     Directory.CreateDirectory(tmp);
                 }
                 return tmp;
+            }
+        }
+
+        List<Hive> classesHives;
+
+        /// <summary>
+        /// The classes hive (UsrClass.dat) of every user profile, where Explorer keeps ShellBags: HKU\&lt;sid&gt;_Classes when the user is
+        /// signed in, else a copy of AppData\Local\Microsoft\Windows\UsrClass.dat (+ logs) loaded as an app hive.
+        /// </summary>
+        public List<Hive> ClassesHives
+        {
+            get
+            {
+                if (classesHives != null) return classesHives;
+                classesHives = new List<Hive>();
+                foreach (var p in Profiles)
+                {
+                    RegistryKey k = null;
+                    try { k = Registry.Users.OpenSubKey(p.Sid + "_Classes"); } catch { }
+                    if (k == null)
+                    {
+                        var uc = System.IO.Path.Combine(p.Path, @"AppData\Local\Microsoft\Windows\UsrClass.dat");
+                        if (!System.IO.File.Exists(uc)) continue;
+                        try
+                        {
+                            var dst = System.IO.Path.Combine(Temp, p.Sid + "_Classes.dat");
+                            foreach (var s in new[] { "", ".LOG1", ".LOG2" })
+                                if (System.IO.File.Exists(uc + s)) System.IO.File.WriteAllBytes(dst + s, ReadLocked(uc + s));
+                            k = Native.LoadHive(dst);
+                        }
+                        catch (Exception e) { Err.Add("Classes hive of " + p.User + ": " + e.Message); continue; }
+                    }
+                    classesHives.Add(new Hive { P = p, Root = k });
+                }
+                return classesHives;
             }
         }
 
@@ -517,11 +602,29 @@ namespace Spor
             var real = RealCase(p ?? "");
             if (Alias(real) is string target) real = target;
             if (!Signature.Applies(real)) return true;
-            if (!System.IO.File.Exists(real)) { var nw = Replacement(real); return nw != null && Signature.Check(nw).Valid; }
-            return Signature.Check(real).Valid;
+            if (!System.IO.File.Exists(real)) { var nw = Replacement(real); return nw != null && SignedOk(Signature.Check(nw)); }
+            return SignedOk(Signature.Check(real));
         }
 
+        /// <summary>A valid signature that is not a known-bad signer's (resources/badsigners.txt).</summary>
+        static bool SignedOk(Signature.Result sg) => sg.Valid && Rules.BadSigner(sg.Signer, Rules.BadSigners) == null;
+
         Dictionary<string, DateTime?> installFolders;   // folder (ending in \) -> the latest write of an Uninstall key naming it
+        Dictionary<string, string> installNames;        // folder -> the name (and version) of that newest key
+
+        /// <summary>
+        /// The install a file is part of: the deepest folder of an Uninstall key (InInstalledFolder) that holds it, outside the Windows
+        /// folder (an uninstaller run by msiexec names System32), with the key's latest write and its name; nulls when none.
+        /// </summary>
+        public (string Folder, DateTime? Time, string Name) InstallOf(string p)
+        {
+            InstallFolders();
+            string best = null;
+            foreach (var f in installFolders.Keys)
+                if ((p ?? "").StartsWith(f, StringComparison.OrdinalIgnoreCase) && !f.StartsWith(WinDir.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)
+                    && (best == null || f.Length > best.Length)) best = f;
+            return best == null ? (null, null, null) : (best, installFolders[best], installNames.TryGetValue(best, out var n) ? n : null);
+        }
 
         /// <summary>
         /// The file is in the folder of an installed program (Uninstall keys, machine and per user: InstallLocation, the folders of
@@ -552,12 +655,17 @@ namespace Spor
             if (installFolders == null)
             {
                 installFolders = new Dictionary<string, DateTime?>(Util.IC);
-                void Add(string f, DateTime? t)
+                installNames = new Dictionary<string, string>(Util.IC);
+                void Add(string f, DateTime? t, string name)
                 {
                     f = (f ?? "").Trim().Trim('"').TrimEnd('\\');
                     if (!Rules.DrivePath.IsMatch(f) || Rules.DropLocation(f + "\\x") || Names.RandomFolder(f + "\\x")) return;
                     f += "\\";
-                    if (!installFolders.TryGetValue(f, out var had) || (t.HasValue && (had == null || t > had))) installFolders[f] = t ?? had;
+                    if (!installFolders.TryGetValue(f, out var had) || (t.HasValue && (had == null || t > had)))
+                    {
+                        installFolders[f] = t ?? had;
+                        if (!string.IsNullOrWhiteSpace(name)) installNames[f] = name.Trim();
+                    }
                 }
                 var keys = new List<(RegistryKey Root, string Path)>
                 {
@@ -575,11 +683,14 @@ namespace Spor
                                     {
                                         if (k == null) continue;
                                         var written = Native.LastWrite(k);
-                                        Add(Convert.ToString(k.GetValue("InstallLocation")), written);
+                                        var dn = Convert.ToString(k.GetValue("DisplayName"));
+                                        var dv = Convert.ToString(k.GetValue("DisplayVersion"));
+                                        if (!string.IsNullOrWhiteSpace(dv) && !string.IsNullOrWhiteSpace(dn) && dn.IndexOf(dv, StringComparison.OrdinalIgnoreCase) < 0) dn += " " + dv.Trim();
+                                        Add(Convert.ToString(k.GetValue("InstallLocation")), written, dn);
                                         foreach (var v in new[] { "DisplayIcon", "UninstallString" })
                                         {
                                             var prog = Cmd.Program(Regex.Replace(Convert.ToString(k.GetValue(v)) ?? "", @",-?\d+$", ""), WinDir);
-                                            if (Rules.DrivePath.IsMatch(prog ?? "")) Add(Util.Folder(prog), written);
+                                            if (Rules.DrivePath.IsMatch(prog ?? "")) Add(Util.Folder(prog), written, dn);
                                         }
                                     }
                     }
@@ -686,8 +797,19 @@ namespace Spor
                         else if (!sg.Valid) sts.Add(sg.Status == "unsigned" ? "unsigned" : sg.Status + " signature");
                         // "path => invalid signature: file changed after signing (bad digest); signer X <==== !invalid-signature"
                         if (sg.Status == "revoked" || (sg.Status == "invalid" && sg.Reason != null && sg.Reason.StartsWith("file changed")))
+                        {
                             FindAs("Signature", null, disp, $"{sg.Status} signature: {sg.Reason}" + (sg.Signer != null ? "; signer " + sg.Signer : ""),
                                    new List<string> { Rules.InvalidSignatureFlag });
+                            Why.Add(disp, Rules.InvalidSignatureFlag, sg.Status == "revoked" ? "certificate revoked (" + sg.Reason + ")" : "file changed after signing");
+                        }
+                        // a signer only malware uses (resources/badsigners.txt), whatever the signature's status: on every line of the file
+                        if (Rules.BadSigner(sg.Signer, Rules.BadSigners) is string bad)
+                        {
+                            var why = "signed by " + sg.Signer.Replace(" (catalog)", "") + (bad.Length > 0 ? ": " + bad : "");
+                            FindAs("Signature", null, disp, $"known-bad signer {sg.Signer} ({sg.Status} signature)", new List<string> { Rules.KnownBadSignerFlag });
+                            Why.Add(disp, Rules.KnownBadSignerFlag, why);
+                            MarkPath(real, Rules.KnownBadSignerFlag);
+                        }
                     }
                     var ver = Signature.Version(real);
                     if (ver != null) Version[disp] = ver;
@@ -833,6 +955,8 @@ namespace Spor
             DeleteShadow();
             if (hives != null)
                 foreach (var h in hives) try { h.Root.Dispose(); } catch { }
+            if (classesHives != null)
+                foreach (var h in classesHives) try { h.Root.Dispose(); } catch { }
             if (tmp == null) return;
             GC.Collect(); GC.WaitForPendingFinalizers();
             for (int i = 0; i < 10 && Directory.Exists(tmp); i++)

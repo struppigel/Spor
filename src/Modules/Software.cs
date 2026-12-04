@@ -203,6 +203,15 @@ namespace Spor.Modules
                                 if (Rules.DrivePath.IsMatch(loc)) { c.Observe("path", loc + "\\", lw ?? idate, swItem); c.Relate(swItem, loc + "\\"); }
                                 var ico = Regex.Replace(S(k, "DisplayIcon"), @",-?\d+$", "").Trim('"');
                                 if (Rules.DrivePath.IsMatch(ico)) c.Observe("path", ico, lw ?? idate);
+                                // an entry that poses as Microsoft (publisher "Micronsoft"): a finding whatever its age (a disguised remote
+                                // access tool installed months ago is still running)
+                                var fake = Masquerade.FakeMicrosoftEntry(name, S(k, "Publisher"));
+                                if (fake != null)
+                                {
+                                    Why.Add(swItem, Rules.PosesAsFlag, fake);
+                                    Why.Add(name, Rules.PosesAsFlag, fake);
+                                    c.Find(lw ?? idate, swItem, null, new List<string> { Rules.PosesAsFlag });
+                                }
                                 bool recent = (lw.HasValue && lw.Value >= c.Since) || (idate.HasValue && idate.Value >= c.Since.Date);
                                 if (!recent) continue;
                                 // the program that represents the entry: DisplayIcon (exe) or the uninstaller
@@ -213,6 +222,7 @@ namespace Spor.Modules
                                 var pf = prog.Length > 0 && !msi && Rules.DrivePath.IsMatch(prog) ? c.F(prog) : (msi ? "Windows Installer (msiexec)" : "-", "-");
                                 var folder = InstallFolder(S(k, "InstallLocation"));
                                 var fl = prog.Length > 0 && !msi ? Rules.Flags(prog) : new List<string>();
+                                if (fake != null && !fl.Contains(Rules.PosesAsFlag)) fl.Add(Rules.PosesAsFlag);
                                 if (Aggr.On && !msi && fl.Count == 0 && Rules.DrivePath.IsMatch(prog)
                                     && UninstallAggr(prog, Cmd.Program(S(k, "UninstallString"), c.WinDir), folder)) trustedKeys.Add(prefix + n);
                                 var when = lw ?? idate.Value;

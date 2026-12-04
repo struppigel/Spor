@@ -73,7 +73,27 @@ namespace Spor.Modules
             // times they were built with
             int win = Rules.Whitelist ? found.RemoveAll(x => WindowsStaging.IsMatch(x.Path) || c.ByTrustedSigner(x.Path)) : 0;
             if (win > 0) c.Out.Comment($"Hidden: {Util.Plural(win, "file", "files")} in Windows' reset / upgrade / servicing folders or validly signed by a well-known publisher (-nowhitelist lists them).");
+            // an install's files keep the times of its package (an MSI writes LibreOffice's 465 .jar, .py and .dll files with the times
+            // they were built): files of an installed program's folder written while it was installed are one comment per install
+            var foldedPaths = new HashSet<string>(Util.IC);
+            if (Rules.Whitelist)
+            {
+                var folded = found.Select(x => (x, In: c.InstallOf(x.Path))).Where(y => InstallFold(y.x.Path, y.x.Changed, y.In.Time)).ToList();
+                foreach (var g in folded.GroupBy(y => y.In.Folder, Util.IC).OrderBy(g => g.Min(y => y.x.Changed)))
+                {
+                    var name = g.First().In.Name ?? "a program";
+                    var examples = g.OrderByDescending(y => y.x.Score).Take(3).Select(y => Path.GetFileName(y.x.Path));
+                    c.Out.Comment($"Hidden: {Util.Plural(g.Count(), "file", "files")} with package timestamps written during the install of {name} into {g.Key}, " +
+                                  $"e.g. {string.Join(", ", examples)} (-nowhitelist lists them).");
+                    c.Event(g.Max(y => y.x.Changed), "STP", null,
+                            text: $"{Util.Plural(g.Count(), "file", "files")} with package timestamps written during the install of {name} into {g.Key} (see TIMESTOMPING)");
+                    var paths = new HashSet<string>(g.Select(y => y.x.Path), Util.IC);
+                    found.RemoveAll(x => paths.Contains(x.Path));
+                    foldedPaths.UnionWith(paths);
+                }
+            }
             // an installer's files keep the times of the package: three or more files of one folder with the same creation second are one line
+            var heads = new List<(DateTime Changed, string Path, string Status, DateTime Created, DateTime Modified, int Others)>();
             foreach (var g in Batches(found.Select(x => (x.Path, x.Created)).ToList())
                 .Select(b => found.Where(x => b.Contains(x.Path)).OrderByDescending(x => x.Score).ThenByDescending(x => x.Changed).ToList())
                 .OrderByDescending(g => g[0].Score).ThenByDescending(g => g[0].Changed))
@@ -83,12 +103,26 @@ namespace Spor.Modules
                 foreach (var s in x.Signals) t.More("signal", s);
                 var others = g.Skip(1).Select(o => Path.GetFileName(o.Path)).ToList();
                 if (others.Count > 0) t.More("same times", Util.Plural(others.Count, "more file", "more files") + " in this folder: " + Util.Clip(string.Join(", ", others), 200));
-                if (x.Score < MinScore) continue;
+                if (x.Score >= MinScore) heads.Add((x.Changed, x.Path, x.Status, x.Created, x.Modified, others.Count));
+            }
+            // bursts (10 or more such files under one install root within 5 minutes: a sync client, an unpacked game, a setup without an
+            // Uninstall key) are one flagged timeline line, so they are one SUMMARY line; this section keeps every file. A file in a drop
+            // location, with a strong flag of its own or an unsigned program stays a line of its own.
+            var burst = Rules.Whitelist ? Bursts(heads.Select(h => (h.Path, h.Changed, 1 + h.Others, BurstKeeps(h.Path, h.Status))).ToList())
+                                        : new Dictionary<string, (string Root, int More)>();
+            foreach (var h in heads)
+            {
                 var fl = new List<string> { "!timestomped" };
-                c.Event(x.Changed, "STP", x.Path, StpDetail(x.Created, x.Modified) + (others.Count > 0 ? $"; +{others.Count} more files in this folder with the same creation time" : ""), fl);
+                if (burst.TryGetValue(h.Path, out var b))
+                {
+                    if (b.Root == null) continue;   // folded into its burst's first line
+                    c.Event(h.Changed, "STP", h.Path, StpDetail(h.Created, h.Modified) + $"; +{b.More} more files with set times under {b.Root}\\ within {BurstSpan.TotalMinutes:0} minutes (see TIMESTOMPING)", fl);
+                    continue;
+                }
+                c.Event(h.Changed, "STP", h.Path, StpDetail(h.Created, h.Modified) + (h.Others > 0 ? $"; +{h.Others} more files in this folder with the same creation time" : ""), fl);
             }
             // the files NEW FILES found written in the window with older times (their timeline lines are written there)
-            var listed = new HashSet<string>(found.Select(x => x.Path), Util.IC);
+            var listed = new HashSet<string>(found.Select(x => x.Path).Concat(foldedPaths), Util.IC);
             bool Hidden(string p) => Rules.Whitelist && (Rules.InWindowsUpdateFolder(p) || WindowsStaging.IsMatch(p) || c.ByTrustedSigner(p));   // as above
             foreach (var b in c.Backdated.Where(b => !Hidden(b.Path) && listed.Add(b.Path)))
             {
@@ -97,6 +131,77 @@ namespace Spor.Modules
                 t.More("signal", "written in the time window with older times (NEW FILES)");
             }
             t.WriteTo(c.Out);
+        }
+
+        /// <summary>How long before / after an Uninstall key was written an install writes its files (InstallFold).</summary>
+        internal static readonly TimeSpan InstallBefore = TimeSpan.FromMinutes(30), InstallAfter = TimeSpan.FromMinutes(5);
+
+        /// <summary>
+        /// (pure) A file whose times were set while its program was installed (installed = the latest write of the Uninstall key whose
+        /// folder holds it, Ctx.InstallOf): changed from InstallBefore before to InstallAfter after it. Never a file in a drop location
+        /// or with a strong flag of its own (integration plan rule 7: nothing that could be malware is hidden).
+        /// </summary>
+        internal static bool InstallFold(string path, DateTime changed, DateTime? installed) =>
+            installed.HasValue && changed >= installed.Value - InstallBefore && changed <= installed.Value + InstallAfter
+            && !Rules.DropLocation(path) && Rules.Strong(Rules.Flags(path)).Count == 0;
+
+        internal const int BurstMin = 10;
+        internal static readonly TimeSpan BurstSpan = TimeSpan.FromMinutes(5);
+        static readonly Regex Binary = new Regex(@"\.(exe|dll|sys|scr|com|cpl|ocx|drv|efi)$", Util.RX);
+
+        /// <summary>
+        /// (pure) A file that keeps its own timeline line (and SUMMARY line) in a burst: in a drop location, a strong flag of its own,
+        /// or a program or library without a valid signature (status from Ctx.F).
+        /// </summary>
+        internal static bool BurstKeeps(string path, string status) =>
+            Rules.DropLocation(path) || Rules.Strong(Rules.Flags(path)).Count > 0 || (Binary.IsMatch(path ?? "") && Ctx.BadSig(status));
+
+        static readonly Regex[] BurstRoots =
+        {
+            new Regex(@"^(.*?\\AppData\\(Local|Roaming|LocalLow)\\[^\\]+)\\", Util.RX), new Regex(@"^([a-z]:\\ProgramData\\[^\\]+)\\", Util.RX),
+            new Regex(@"^([a-z]:\\Program Files( \(x86\))?\\[^\\]+)\\", Util.RX), new Regex(@"^([a-z]:\\Users\\[^\\]+\\[^\\]+)\\", Util.RX),
+            new Regex(@"^([a-z]:\\[^\\]+\\[^\\]+)\\", Util.RX),
+        };
+
+        /// <summary>
+        /// (pure) The folder a burst of set times is counted in: one level below AppData\Local|Roaming|LocalLow, ProgramData, Program
+        /// Files or a profile (OneDrive, Documents), else two levels below the drive (F:\Documents\Project), else the file's folder.
+        /// </summary>
+        internal static string BurstRoot(string p)
+        {
+            foreach (var rx in BurstRoots) { var m = rx.Match(p ?? ""); if (m.Success) return m.Groups[1].Value; }
+            return Util.Folder(p);
+        }
+
+        /// <summary>
+        /// (pure) Bursts of files with set times: BurstMin or more (count = the file and the files of its same-second batch) under one
+        /// BurstRoot within BurstSpan of the burst's first file, files that keep their line (keep) left out. Path
+        /// -> (root, files more) for each burst's first file, (null, 0) for the others in it; files in no burst are not in the result.
+        /// </summary>
+        internal static Dictionary<string, (string Root, int More)> Bursts(List<(string Path, DateTime Changed, int Count, bool Keep)> files)
+        {
+            var res = new Dictionary<string, (string, int)>(Util.IC);
+            foreach (var g in files.Where(f => !f.Keep).GroupBy(f => BurstRoot(f.Path), Util.IC))
+            {
+                var run = new List<(string Path, DateTime Changed, int Count, bool Keep)>();
+                void Close()
+                {
+                    int total = run.Sum(r => r.Count);
+                    if (run.Count > 1 && total >= BurstMin)
+                    {
+                        res[run[0].Path] = (g.Key, total - 1);
+                        foreach (var r in run.Skip(1)) res[r.Path] = (null, 0);
+                    }
+                    run.Clear();
+                }
+                foreach (var f in g.OrderBy(f => f.Changed))
+                {
+                    if (run.Count > 0 && f.Changed - run[0].Changed > BurstSpan) Close();
+                    run.Add(f);
+                }
+                Close();
+            }
+            return res;
         }
 
         /// <summary>Windows' reset ($SysReset), upgrade ($WINDOWS.~BT) and servicing log (Logs\CBS) folders: their files keep build times.</summary>

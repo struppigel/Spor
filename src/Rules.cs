@@ -187,10 +187,16 @@ namespace Spor
             return DrivePath.IsMatch(p) && Hypervisor.IsMatch(p) && !InTrustedLocation(p);
         }
 
-        public const string SystemNameFlag = "!system-name";
+        /// <summary>
+        /// A file or entry that poses as Windows or a well-known vendor: named like Windows' own processes (SystemName) or close to
+        /// them, version information that claims Microsoft or imitates its name, a file in another vendor's folder, a task posing as
+        /// Windows' own, a root certificate named like Windows' own (Masquerade). The reason goes to Why.
+        /// </summary>
+        public const string PosesAsFlag = "!poses-as";
+        public const string SystemNameFlag = PosesAsFlag;
 
         /// <summary>Windows' own processes that no other program ships under the same name (malware names its copy so: RuntimeBroker.exe).</summary>
-        static readonly HashSet<string> SystemNames = new HashSet<string>(System.StringComparer.OrdinalIgnoreCase)
+        internal static readonly HashSet<string> SystemNames = new HashSet<string>(System.StringComparer.OrdinalIgnoreCase)
         {
             "svchost.exe", "csrss.exe", "lsass.exe", "smss.exe", "wininit.exe", "winlogon.exe", "services.exe", "RuntimeBroker.exe",
             "sihost.exe", "taskhostw.exe", "ShellHost.exe", "dllhost.exe", "ctfmon.exe", "fontdrvhost.exe", "dwm.exe", "spoolsv.exe",
@@ -274,7 +280,38 @@ namespace Spor
         static HashSet<string> vulnerable;
         public const string VulnerableDriversFile = "Spor.vulndrivers.txt";
         public const string VulnerableDriverFlag = "!vulnerable-driver";
-        public const string RandomNameFlag = "!random-name";
+        public const string RandomNameFlag = SuspiciousDriverFlag;
+
+        /// <summary>
+        /// Known-bad signers (resources/badsigners.txt; Spor.badsigners.txt next to Spor.exe replaces it): signer -> note. A file they
+        /// signed is !known-bad-signer whatever its signature status, and Ctx.SignedOk never counts it as signed.
+        /// </summary>
+        public static Dictionary<string, string> BadSigners => badSigners ?? (badSigners = Util.DataFile(BadSignersFile, ParseBadSigners, out _));
+        static Dictionary<string, string> badSigners;
+        public const string BadSignersFile = "Spor.badsigners.txt";
+        public const string KnownBadSignerFlag = "!known-bad-signer";
+
+        /// <summary>(pure) badsigners.txt: signer TAB note per line ('#' comments).</summary>
+        internal static Dictionary<string, string> ParseBadSigners(string text)
+        {
+            var d = new Dictionary<string, string>(System.StringComparer.OrdinalIgnoreCase);
+            foreach (var raw in (text ?? "").Split('\n'))
+            {
+                var line = raw.TrimEnd('\r');
+                if (line.TrimStart().StartsWith("#")) continue;
+                var f = line.Split('\t');
+                var signer = f[0].Trim();
+                if (signer.Length > 0) d[signer] = f.Length > 1 ? f[1].Trim() : "";
+            }
+            return d;
+        }
+
+        /// <summary>(pure) The note of a known-bad signer (a catalog's or package's signer too), or null.</summary>
+        internal static string BadSigner(string signer, Dictionary<string, string> list)
+        {
+            var s = (signer ?? "").Replace(" (catalog)", "").Replace(" (package)", "").Trim();
+            return s.Length > 0 && list != null && list.TryGetValue(s, out var note) ? note : null;
+        }
 
         /// <summary>(pure) A file in a program's install folder: Program Files (x86) or a folder in ProgramData (C:\ProgramData\Vendor\...).</summary>
         public static bool InInstallFolder(string p)
@@ -285,16 +322,29 @@ namespace Spor
         }
 
         /// <summary>(pure) A driver file that is a known vulnerable one (by name) or has a random-looking name (ksllxnqs.sys).</summary>
-        internal static List<string> DriverFlags(string p, HashSet<string> vulnerableNames)
+        internal static List<string> DriverFlags(string p, HashSet<string> vulnerableNames) =>
+            DriverFlagReasons(p, vulnerableNames).Select(x => x.Flag).Distinct().ToList();
+
+        /// <summary>(pure) DriverFlags with reasons: !vulnerable-driver (none needed), !suspicious-driver with RandomDriverName.</summary>
+        internal static List<(string Flag, string Reason)> DriverFlagReasons(string p, HashSet<string> vulnerableNames)
         {
-            var f = new List<string>();
+            var f = new List<(string Flag, string Reason)>();
             if (string.IsNullOrEmpty(p) || !p.EndsWith(".sys", System.StringComparison.OrdinalIgnoreCase)) return f;
             var name = p.Substring(p.LastIndexOf('\\') + 1);
-            if (vulnerableNames != null && vulnerableNames.Contains(name)) f.Add(VulnerableDriverFlag);
+            if (vulnerableNames != null && vulnerableNames.Contains(name)) f.Add((VulnerableDriverFlag, null));
             // not Names.IsRandom: driver names are short codes with digits (rt640x64, e1d68x64, b57nd60a) that it takes for random
-            if (RandomLowerName(System.IO.Path.GetFileNameWithoutExtension(name))) f.Add(RandomNameFlag);
+            if (RandomLowerName(System.IO.Path.GetFileNameWithoutExtension(name))) f.Add((SuspiciousDriverFlag, RandomDriverName));
             return f;
         }
+
+        /// <summary>
+        /// A driver that does not look like a real one: a random-looking file name, outside the driver folders, or without a valid
+        /// signature (the reason texts below go to Why). A known vulnerable driver is !vulnerable-driver.
+        /// </summary>
+        public const string SuspiciousDriverFlag = "!suspicious-driver";
+        public const string RandomDriverName = "random-looking driver file name";
+        public const string DriverOutside = "driver loaded from outside System32\\drivers and the DriverStore";
+        public const string DriverUnsigned = "driver without a valid signature";
 
         /// <summary>Letter pairs no real (English or technical) name has; q only before u.</summary>
         static readonly Regex RareBigram = new Regex(@"q(?!u)|vk|zk|kc|xn|jx|qx|fq|zx|vq|kz|wq|qk|jk|xj|zq|vz|gq|pq|xz", O);
@@ -645,12 +695,15 @@ namespace Spor
         public static string Fix(string s) =>
             Invisible.Replace(Bidi.Replace(s ?? "", "<RLO>"), m => "<U+" + ((int)m.Value[0]).ToString("X4") + ">");
 
-        public const string InvisibleFlag = "!invisible-char";
+        public const string InvisibleFlag = DeceptiveNameFlag;
 
         /// <summary>Where Windows keeps drivers: a driver elsewhere gets !outside-driver-folders.</summary>
         public static readonly Regex DriverFolder = new Regex(@"^[a-z]:\\windows\\(system32|syswow64)\\(drivers|driverstore)\\", O);
 
-        public const string InterpreterOutsideFlag = "!interpreter-outside";
+        /// <summary>A script interpreter where none is installed is a script runtime used as a loader: !runtime-loader with this reason.</summary>
+        public const string InterpreterOutsideFlag = Correlate.RuntimeFlag;
+        public const string InterpreterOutsideReason =
+            "script interpreter where none is installed (a Windows folder, or a drop location without an uninstaller), started by persistence or running";
 
         /// <summary>
         /// (pure) A script interpreter (Rules.Interpreter: Python, Node.js, AutoIt, Java, ...) where none is installed: anywhere under the
@@ -693,21 +746,40 @@ namespace Spor
             return m.Groups[2].Value.Split('\\').Any(part => part.Length > 0 && part != "." && part != ".." && (part.EndsWith(".") || part.EndsWith(" ")));
         }
 
-        /// <summary>!RLO, !invisible-char, !double-extension, !in-folder-named-like-file, !lolbin. name: also test this file name for LOLBins.</summary>
+        /// <summary>
+        /// Flags from the path alone: !deceptive-name, the driver flags, !lolbin, !webdav-payload. name: also test this file name for
+        /// LOLBins. The reasons of the flags that stand for several cases go to Why (see FlagReasons).
+        /// </summary>
         public static List<string> Flags(string p, string name = null)
         {
-            var f = new List<string>();
+            var hits = FlagReasons(p, name);
+            if (hits.Any(h => h.Reason != null)) Why.Add(p, hits.Where(h => h.Reason != null));
+            return hits.Select(h => h.Flag).Distinct().ToList();
+        }
+
+        /// <summary>
+        /// (pure) The path flags with their reasons (null for a flag that needs none): !deceptive-name for a name made to mislead (bidi
+        /// override, invisible character, double extension, a folder named like a file, log syntax), !suspicious-driver for a
+        /// random-looking driver name, !vulnerable-driver, !lolbin, !webdav-payload.
+        /// </summary>
+        public static List<(string Flag, string Reason)> FlagReasons(string p, string name = null)
+        {
+            var f = new List<(string Flag, string Reason)>();
             p = p ?? "";
-            if (Bidi.IsMatch(p)) f.Add("!RLO");
-            if (Hiding.IsMatch(p) || EdgePart(p)) f.Add(InvisibleFlag);
-            f.AddRange(DriverFlags(p, VulnerableDrivers));
-            if (DoubleExt(p)) f.Add("!double-extension");
-            if (Disg.IsMatch(p)) f.Add("!in-folder-named-like-file");
-            if (Lol.IsMatch(p) || (name != null && Lol.IsMatch("\\" + name))) f.Add("!lolbin");
-            if (LogSyntax.IsMatch(p)) f.Add("!log-syntax-in-name");
-            if (WebDav.IsPayloadPath(p)) f.Add(WebDav.PayloadFlag);
+            if (Bidi.IsMatch(p)) f.Add((DeceptiveNameFlag, "right-to-left override character in the name (shown as <RLO>)"));
+            if (Hiding.IsMatch(p)) f.Add((DeceptiveNameFlag, "invisible character in the name (shown as <U+XXXX>)"));
+            if (EdgePart(p)) f.Add((DeceptiveNameFlag, "a name that ends in a dot or a space (Explorer cannot open or delete it)"));
+            f.AddRange(DriverFlagReasons(p, VulnerableDrivers));
+            if (DoubleExt(p)) f.Add((DeceptiveNameFlag, "double extension (" + Dbl.Match(p).Value.Trim() + ")"));
+            if (Disg.IsMatch(p)) f.Add((DeceptiveNameFlag, "in a folder named like a file (" + Disg.Match(p).Value.TrimEnd('\\') + "\\)"));
+            if (Lol.IsMatch(p) || (name != null && Lol.IsMatch("\\" + name))) f.Add(("!lolbin", null));
+            if (LogSyntax.IsMatch(p)) f.Add((DeceptiveNameFlag, "the path contains \" => \" or a status in brackets, made to look like log text"));
+            if (WebDav.IsPayloadPath(p)) f.Add((WebDav.PayloadFlag, null));
             return f;
         }
+
+        /// <summary>A name made to mislead: bidi override, invisible characters, double extension, a folder named like a file, log syntax.</summary>
+        public const string DeceptiveNameFlag = "!deceptive-name";
 
         /// <summary>A name that imitates the log's own syntax (" => ", a status in brackets) to mislead a reader or a parser.</summary>
         public static readonly Regex LogSyntax = new Regex(@" => |\[(gone|no access|unsigned|invalid signature|revoked signature|expired signature|volume not mounted|valid)\]", O);
@@ -794,7 +866,7 @@ namespace Spor
         public static readonly HashSet<string> Info = new HashSet<string>
         {
             "!remote-access", "!account-change", "!history-deleted", "!disk-image", "!upload", "!new-service", "!task-deleted", "!startup-item",
-            "!drop-group", "!reset-config", "!proxy", "!dev-mode", "!custom-root", "!settings-changed", "!task-leftover",
+            "!drop-group", "!reset-config", "!proxy", "!dev-mode", "!custom-root", "!settings-changed",
         };
 
         /// <summary>A flag list for one context finding.</summary>
@@ -805,84 +877,67 @@ namespace Spor
         public static readonly string[] FlagLegend =
         {
             "!lolbin = Windows tool that malware likes to use (normal on many PCs)",
-            "!double-extension = e.g. invoice.pdf.exe",
-            "!in-folder-named-like-file = e.g. x.exe\\evil.dll",
-            "!RLO = right-to-left override character in the name (shown as <RLO>)",
-            "!renamed-lolbin = Windows tool under another name",
-            "!unsigned = driver, or program of an auto-start service or scheduled task outside trusted locations, without a valid signature",
+            "!deceptive-name = a name made to mislead (why: says which): a right-to-left override character (shown as <RLO>), an invisible character (shown as <U+XXXX>: anywhere one never used in names, on USB drives any, also a no-break space), a name ending in a dot or space, a double extension (invoice.pdf.exe), a folder named like a file (x.exe\\evil.dll), or \" => \" or a status in brackets made to look like log text",
+            "!unsigned = program of an auto-start service or scheduled task outside trusted locations, without a valid signature (a driver: !suspicious-driver)",
             "!vulnerable-driver = a signed kernel driver known to be vulnerable (BYOVD: kdmapper, Defender killers); also installed by some tools (MSI Afterburner)",
-            "!random-name = driver file with a random-looking name (ksllxnqs.sys)",
+            "!suspicious-driver = a driver that does not look like a real one (why: says which): without a valid signature, loaded from outside System32\\drivers and the DriverStore (not one of a well-known publisher in its install folder), or with a random-looking file name (ksllxnqs.sys)",
             "!remote-access = context: remote access tool, its logs or configuration, camera or microphone in use, a remote access host in the DNS cache",
+            "!suspicious-rmm = a remote access tool (by its signer, version information or files, resources/rmm.txt) that probably was not set up by the user (why: says which): it runs under other names (ControlR as MSCVC\\islass.exe), or another remote tool was installed within 24 hours of it (attackers stack them)",
             "!account-change = context: account created, put in a group, or an admin with a password that never signed in",
             "!history-deleted = context: Defender's detection history deleted",
             "!disk-image = context: disk image mounted, or a program opened from a CD/DVD or mounted ISO",
             "!upload = context: a program that is not validly signed sent 50 MB or more (SRUM)",
             "!new-service = context: a service or driver was installed (not one the whitelist hides)",
-            "!task-deleted = context: a scheduled task was deleted",
-            "!task-leftover = context: a removed scheduled task left its name in the registry (TaskCache, no task file, no task data: it cannot run), outside \\Microsoft\\ or written in the time window; a trace of a past infection or its cleanup",
+            "!task-deleted = context: a scheduled task was deleted, or a removed one left its name in the registry (TaskCache, no task file, no task data: it cannot run), outside \\Microsoft\\ or written in the time window; a trace of a past infection or its cleanup",
             "!startup-item = context: a file in a Startup folder that is no shortcut, program or script",
             "!drop-group = context: a folder created together with a flagged loader folder (same seconds or same file names)",
             "!reset-config = context: a reset or setup hook (C:\\Recovery\\OEM, Setup\\Scripts, unattend.xml) written in the time window that does nothing suspicious (a reset or reinstall writes them too)",
             "!proxy = context: a proxy is set for web traffic",
             "!dev-mode = context: browser extension developer mode is on",
             "!custom-root = context: a self-signed root certificate that is not Windows' own (AV web shields, developer tools, or an older man-in-the-middle proxy)",
-            "!settings-changed = context: Settings pages hidden by policy (pages malware hides get !settings-hidden)",
+            "!settings-changed = context: Settings pages hidden by policy (pages malware hides get !hiding)",
             "!reset-hook = what Windows runs after \"Reset this PC\", at the end of Setup or from an answer file runs code, restores a scheduled task or registry values, or (written in the time window) starts a program outside Windows; also a machine ID kept for after a reset (OldMachineGuid)",
             "!new-in-windows = program, module or script without a valid signature in a folder new below System32 / SysWOW64",
             "!local-proxy = web traffic goes through a proxy on this PC or the local network, or a proxy script (PAC): it can read and change everything (man-in-the-middle)",
             "!root-cert = a self-signed root certificate that is not Windows' own was added in the time window (lets a proxy read HTTPS)",
-            "!settings-hidden = Settings pages hidden that malware hides: network-proxy, recovery, Windows Security, Windows Update, troubleshooting",
+            "!hiding = something hidden from the user or the helper (the line says what): Settings pages malware hides (network-proxy, recovery, Windows Security, Windows Update, troubleshooting), an event log cleared, Explorer settings tampered so hidden files cannot be shown (SHOWALL CheckedValue, NoFolderOptions)",
             "!unpacked-extension = browser extension loaded unpacked or from the command line, not from a store (patched wallet extensions are loaded so)",
-            "!hidden-task = scheduled task set to hidden (not one of Windows') that runs a program outside trusted locations or not validly signed",
-            "!invalid-signature = file changed after signing or with a revoked signature (a patched or infected signed file)",
+            "!hidden-task = scheduled task hidden from the user (why: says how) that runs a program that is not trusted: set to hidden (not one of Windows'), run from the registry (TaskCache) without its task file, or with its security descriptor deleted so Task Scheduler and schtasks do not show it",
+            "!invalid-signature = file changed after signing or with a revoked certificate (why: says which): a patched or infected signed file, or a certificate the CA withdrew (stolen or abused); checked online, or with cached revocation lists when the PC is offline",
+            "!known-bad-signer = signed by a certificate only malware uses (resources/badsigners.txt; why: says what it signed), whatever the signature's status; such a file is never hidden as trusted",
             "!patched-app = Discord's index.js holds more than its one core.asar line (a known client mod's one loader line is listed without the flag), or an Electron app's app.asar does not match the program's ASAR integrity resource or shows two signs of a change after install: stealers patch apps so the theft survives their removal",
-            "!outside-driver-folders = driver loaded from outside System32\\drivers and the DriverStore",
             "!suspicious = command that downloads or runs code",
             "!webdav-payload = program or script in the WebDAV client cache or run from a WebDAV share (ClickFix with net use, rundll32 or regsvr32)",
             "!kept-despite-warning = the browser warned, the user kept the file",
-            "!defender-off = Defender protection turned off",
-            "!defender-exclusion = Defender exclusion added or changed",
+            "!defender-tampered = Defender weakened (the line says how): protection turned off, an exclusion added or changed, exclusions hidden from administrators (HideExclusionsFromLocalAdmins), or a Code Integrity policy (System32\\CodeIntegrity\\SiPolicy.p7b) created or changed in the time window, or hidden, which can stop security software from loading (WDAC abuse)",
             "!not-removed = Defender could not remove a detection",
-            "!log-cleared = event log cleared",
             "!hidden-account = account hidden from the sign-in screen",
             "!timestomped = file timestamps probably faked",
-            "!com-hijack = per-user COM registration overrides the machine one",
+            "!com-hijack = COM hijacking (why: says which): a per-user COM registration overrides the machine one, or a COM type library registered as a scriptlet (script:), a URL or a script, or a per-user one that overrides the machine one: every program that uses it runs it; the file gets the flag on all its lines",
             "!from-web = Store/MSIX app installed from a web page (App Installer / ms-appinstaller link), a known malware delivery",
-            "!log-syntax-in-name = the path contains \" => \" or a status in brackets, made to look like log text",
             "!motw-removed = a program wrote Zone.Identifier with ZoneId 0-2 (local/intranet/trusted) and no URL on a new program file, which turns off SmartScreen and download warnings",
             "!sideload = unsigned DLL next to a validly signed program that imports it (DLL side-loading); the line names the program and any proxy evidence",
             "!proxy-exec = started through a Windows program that launches programs for others (forfiles /c, pcalua -a, conhost --headless, cmd /c call, ...), from outside Windows and Program Files; on the launcher's own 4688/SYSMON line: pointed at a program outside them that runs as its own process (not a batch file cmd runs)",
             "!padded = new file inflated with one repeated byte against scanner and sandbox size limits: a program (its overlay) or data next to a new program",
-            "!runtime-loader = new launcher of a script runtime (Python/Ren'Py, AutoIt, Node.js, Electron unless signed by a well-known publisher, Java, Lua) with loader signs in its folder: padded or encrypted random-named data, a hidden file next to its scripts, a program it started, or a !motw-removed file near a run",
+            "!runtime-loader = a script runtime (Python/Ren'Py, AutoIt, Node.js, Electron unless signed by a well-known publisher, Java, Lua) used as a loader: a new launcher with loader signs in its folder (padded or encrypted random-named data, a hidden file next to its scripts, a program it started, or a !motw-removed file near a run), or an interpreter in a Windows folder or a drop location without an uninstaller, started by persistence or running (why: says so)",
             "!known-malware = matches a pattern of a known malware family (Autodetect, resources/autodetect.txt); the line names the family",
             "!injection-host = Windows accessory (calc, charmap, dllhost) that loaded unsigned code from outside Windows and Program Files (Prefetch) or runs with arguments it never takes: malware injected into it",
             "!renamed-program = hint: a signed program under a random-looking or lure name that is not its original name (in SUMMARY only with a strong flag nearby)",
             "!abused-tld = hint: downloaded from a host under a cheap TLD malware campaigns favour (.lol, .top, .xyz, ...; in SUMMARY only with a strong flag nearby)",
             "!renamed-persisted = persistence starts a signed program under another name than its original, in a random-looking folder of a user profile or ProgramData (a loader's signed decoy)",
-            "!interpreter-outside = script interpreter (Python, Node.js, AutoIt, Java, ...) in a Windows folder or a drop location without an uninstaller, started by persistence or running",
             "!defender-detected = Defender detected this file (or this process): every line of the file gets the flag",
             "!in-defender-exclusion = file without a valid signature in a folder Defender excludes, or an excluded program: Defender does not scan it",
-            "!invisible-char = invisible character in the name, shown as <U+XXXX>: anywhere one never used in names (zero-width space, Hangul filler, Braille blank, ...); on USB drives any (also no-break space)",
-            "!usb-worm-lnk = shortcut on a drive that starts a script host, cmd, rundll32 or a file in a hidden folder, has no normal target, or is named like the drive or a hidden folder (USB worm)",
+            "!usb-worm = USB worm (why: says which): a shortcut on a drive that starts a script host, cmd, rundll32 or a file in a hidden folder, has no normal target, or is named like the drive or a hidden folder; an autorun.inf that starts something, or a MountPoints2 shell command; a hidden and system item on a removable drive or USB disk (not a Windows folder), e.g. a fake RECYCLER folder",
             "!disguised-icon = shortcut to a program or script that shows a folder, document or drive icon",
-            "!autorun = autorun.inf that starts something, or a MountPoints2 shell command",
-            "!hidden-system = hidden and system item on a removable drive or USB disk (not a Windows folder), e.g. a fake RECYCLER folder",
             "!clsid-folder = folder named x.{GUID} or with a desktop.ini that sets a CLSID: Explorer shows it as something else",
             "!ads = alternate data stream (other than Zone.Identifier) on a file of a drive",
             "!root-program = hint: program, script or shortcut in the root of a drive (USB worms put their copy and shortcuts there; in SUMMARY only with a strong flag nearby)",
-            "!explorer-hiding = Explorer settings tampered so hidden files cannot be shown (SHOWALL CheckedValue, NoFolderOptions)",
-            "!lolbin-copy = copy of MSBuild, InstallUtil, RegAsm, RegSvcs, AddInProcess, aspnet_compiler, wscript, cscript, mshta or finger (by original name) outside its usual folders, and not validly signed in Windows / Program Files",
+            "!lolbin-copy = copy of MSBuild, InstallUtil, RegAsm, RegSvcs, AddInProcess, aspnet_compiler, wscript, cscript, mshta or finger (by original name) outside its usual folders, and not validly signed in Windows / Program Files; or a Windows tool under another name (Amcache)",
             "!msi-script-action = cached Windows Installer package that installs into a LocalAppData folder and runs a script host, cmd, PowerShell or a script it installs as a custom action",
-            "!ghost-task = scheduled task the Task Scheduler runs from the registry (TaskCache) without its task file, or with its security descriptor deleted so Task Scheduler and schtasks do not show it, that runs a program that is not trusted",
-            "!fake-windows-task = scheduled task under \\Microsoft\\ or with Microsoft as its author that runs a program without a valid signature",
-            "!system-name = program named like one of Windows' own processes (RuntimeBroker.exe, svchost.exe, ...) outside Windows' folders, without a valid signature",
+            "!poses-as = poses as Windows or a well-known vendor (why: says how): a program named like one of Windows' own processes outside Windows' folders without a valid signature (RuntimeBroker.exe), or named close to one without a valid signature (sxhost.exe, aisvchost.exe, RuntimeBrokerEx.exe); version information that imitates Microsoft's name (Micronsoft), or says Microsoft while another company signed it outside that company's folder; a program in another vendor's folder (ProgramData\\Intel signed by someone else, Program Files\\Microsoft signed by another company); an uninstall entry whose publisher imitates Microsoft; a scheduled task under \\Microsoft\\ or with Microsoft as its author that runs a program without a valid signature; a self-signed root certificate named like one of Windows' own (made to sign malware so it looks like Windows)",
             "!miner = cryptominer: a command line with a mining pool (stratum://, --algo with --url/-o, --donate-level) or a well-known miner program (xmrig, wildrig, ...), running, persisted, excluded from Defender or caught by it",
-            "!fake-root = self-signed root certificate named like one of Windows' own (\"Microsoft Windows\") that is not one of them: made to sign malware so it looks like Windows",
-            "!typelib-hijack = a COM type library registered as a scriptlet (script:), a URL or a script, or a per-user entry that overrides the machine one: every program that uses the library runs it; the file gets the flag on all its lines",
             "!ps-profile = PowerShell profile (runs at every PowerShell start) with a line that downloads or runs code or starts a file in a drop location or random-looking folder; the files it starts get the flag too",
-            "!hidden-vm = persistence starts a hypervisor (qemu-system-*, VBoxHeadless, vmrun) from outside Windows and Program Files: attackers run their tools in a small VM the antivirus cannot see",
-            "!hidden-exclusions = Defender's HideExclusionsFromLocalAdmins is set: exclusions are hidden from administrators (a sign of tampering on a home PC)",
-            "!app-control-policy = a Code Integrity policy file (System32\\CodeIntegrity\\SiPolicy.p7b) created or changed in the time window, or hidden: such a policy can stop security software from loading (WDAC abuse)"
+            "!hidden-vm = persistence starts a hypervisor (qemu-system-*, VBoxHeadless, vmrun) from outside Windows and Program Files: attackers run their tools in a small VM the antivirus cannot see"
         };
     }
 }

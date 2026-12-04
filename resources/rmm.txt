@@ -1,0 +1,49 @@
+# Spor remote access tools (REMOTE ACCESS, "Remote access tools by signer"): a program a service, task, Run entry, Startup item or
+# running process starts is one of these tools when its signature and version information match a row.
+# Columns (tab-separated):
+#   tool      name shown in the log
+#   category  remote = remote control / RMM (stacked ones and renamed ones are !suspicious-rmm), device = USB or serial devices
+#             shared over the network (context only)
+#   signer    part of the certificate's name, case-insensitive; the signature must be valid. * = any signer, then the product
+#             column decides alone
+#   product   regex on "product | description | company" of the version information (empty: any; a leading ^(?!...) excludes,
+#             e.g. a VPN by the same signer)
+#   names     regex of the names the tool's own folders, files and services use; a match nowhere in its path and service names
+#             means the tool runs under other names (renamed: !suspicious-rmm)
+# Only signers confirmed on real installs; anything else by product name (signer *). Spor.rmm.txt next to Spor.exe replaces this list.
+
+AnyDesk	remote	AnyDesk Software		anydesk
+AnyDesk	remote	philandro		anydesk
+TeamViewer	remote	TeamViewer		teamviewer|tv_w32|tv_x64
+ScreenConnect	remote	ConnectWise	ScreenConnect|ConnectWise Control	screenconnect|connectwise
+ConnectWise Automate	remote	ConnectWise	Automate|LabTech|LTSvc	ltsvc|labtech|connectwise
+Splashtop	remote	Splashtop		splashtop
+Atera	remote	Atera Networks		atera
+NetSupport Manager	remote	NetSupport		netsupport
+SimpleHelp	remote	SimpleHelp		simplehelp|jwrapper|remote access
+Action1	remote	Action1		action1
+Datto RMM	remote	Datto		datto|centrastage|aemagent
+ITarian	remote	ITarian		itarian|itsm|rmmservice|comodo
+LogMeIn	remote	LogMeIn	^(?!.*Hamachi)	logmein|lmi|goto|rescue
+GoTo Resolve	remote	*	GoTo ?(Resolve|Assist|MyPC)	goto|logmein
+Syncro	remote	*	Syncro|Kabuto	syncro|kabuto|repairtech
+PDQ	remote	PDQ.com		pdq
+Tiflux	remote	*	Tiflux	tiflux
+UltraVNC	remote	uvnc		uvnc|ultravnc|winvnc
+N-able	remote	*	N-able|N-central|Take Control	n-able|solarwinds|ncentral|n-central|advancedmonitoringagent|basupsrvc|take ?control|mspa
+NinjaOne	remote	NinjaRMM		ninja
+Level	remote	Level Software		level
+Radmin	remote	Famatech	^(?!.*Radmin VPN)	radmin|rserver|famatech
+Zoho Assist	remote	Zoho	Assist	zoho
+Remote Utilities	remote	*	Remote Utilities	remote utilities|rutserv|rfusclient|rutview
+Supremo	remote	*	Supremo	supremo
+RustDesk	remote	*	RustDesk	rustdesk
+MeshAgent	remote	*	MeshCentral|Mesh Agent	mesh
+ControlR	remote	*	ControlR	controlr
+USB Network Gate	device	*	USB Network Gate	usb network gate|electronic team|eltima|usbconfig|usbservice
+FlexiHub	device	*	FlexiHub	flexihub|electronic team|eltima
+Serial to Ethernet Connector	device	*	Serial to Ethernet Connector	serial to ethernet|electronic team|eltima
+Donglify	device	*	Donglify	donglify|electronic team|eltima
+VirtualHere	device	*	VirtualHere	virtualhere|vhui|vhusbd
+USB Redirector	device	*	USB Redirector	usb redirector|usbredirector|incentives
+AnywhereUSB	device	*	AnywhereUSB	anywhereusb|digi

@@ -75,6 +75,9 @@ namespace Spor
             ("PAT", "app code changed: Discord index.js or an Electron app.asar (time = file modified)"),
             ("DL", "browser download"),
             ("OPN", "file opened in Explorer"),
+            ("JMP", "file opened with a program (jump list: last time it was opened)"),
+            ("DLG", "file or folder chosen in an Open/Save dialog"),
+            ("BAG", "folder browsed in Explorer (ShellBags)"),
             ("ISO", "disk image mounted"),
             ("ARC", "archive tool used"),
             ("INS", "software installed, updated or removed"),
@@ -115,6 +118,7 @@ namespace Spor
             Rules.Whitelist = o.Whitelist;
             Rules.Aggressive = o.Whitelist && o.Aggressive;
             Signature.Reset();   // a new scan in the same window must not reuse old results
+            Why.Clear();
             Rules.ExtraNoise = o.ExtraNoise ?? "";
             var mods = Selected(o);
             var total = Stopwatch.StartNew();
@@ -478,7 +482,7 @@ namespace Spor
         /// Sub-lines the SUMMARY writes under a line: a download's addresses, a Defender detection's items, the first folder of a drop
         /// folder's group, and the ShimCache time of a copied file.
         /// </summary>
-        static readonly HashSet<string> SummaryKeys = new HashSet<string> { "from", "page", "referrer", "file", "process", "resource", "group", "shimcache", "dll", "command", "content", "urls", "program" };
+        static readonly HashSet<string> SummaryKeys = new HashSet<string> { "from", "page", "referrer", "file", "process", "resource", "group", "shimcache", "dll", "command", "content", "urls", "program", "then" };
 
         static Log Timeline(Ctx c, out List<Row> result)
         {
@@ -529,7 +533,6 @@ namespace Spor
                     var ex = MergeDetails(x.Select(e => (e.Pid, e.Extra)));
                     ex.InsertRange(0, x.Where(e => e.Known != null).Select(e => e.Known).Distinct());   // the family first
                     if (c.LolbinCopy(path) is string copy) ex.Add(copy);
-                    if (c.SystemName(path) is string sysName) ex.Add(sysName);
                     if (TimeMeaning(x.Select(e => e.Src)) is string tm) ex.Add(tm);   // last, so the other details keep their place
                     bool last = x == cl[cl.Count - 1];
                     if (dropped > 0 && last)

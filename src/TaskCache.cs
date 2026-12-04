@@ -11,7 +11,7 @@ namespace Spor
     /// </summary>
     static class TaskCache
     {
-        public const string GhostFlag = "!ghost-task";
+        public const string GhostFlag = "!hidden-task";
 
         public const string TreePath = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree";
         public const string TasksPath = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tasks";
@@ -71,7 +71,10 @@ namespace Spor
         static byte[] SubArray(byte[] b, int o, int n) { var r = new byte[n]; Array.Copy(b, o, r, 0, n); return r; }
 
         /// <summary>Context: a removed task left its name in TaskCache\Tree (no task file, no Tasks\{Id} data): it cannot run.</summary>
-        public const string LeftoverFlag = "!task-leftover";
+        public const string LeftoverFlag = DeletedFlag;
+
+        /// <summary>Context: a scheduled task was deleted (event 141), or a removed one left its name in the registry (LeftoverFlag).</summary>
+        public const string DeletedFlag = "!task-deleted";
 
         /// <summary>
         /// (pure) A Tree entry whose task file is gone: null when it still has its task data (Tasks\{Id}: a task that can run, judged by its

@@ -250,6 +250,21 @@ namespace Spor
             return i < 0 ? Quote(keyValue) : keyValue.Substring(0, i + 2) + Quote(keyValue.Substring(i + 2));
         }
 
+        /// <summary>The Why reasons for a record: its flags on its item and target fields.</summary>
+        List<string> Reasons(string[] f)
+        {
+            var flags = new List<string>();
+            var subjects = new List<string>();
+            for (int i = 0; i < cols.Length; i++)
+            {
+                if (f[i] == "-") continue;
+                var r = Role(cols[i]);
+                if (r == '<') flags.AddRange(f[i].Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries));
+                else if (r == '*' || r == '>') subjects.Add(f[i]);
+            }
+            return flags.Count == 0 ? new List<string>() : global::Spor.Why.For(subjects, flags);
+        }
+
         public void WriteTo(Log log, string none = null)
         {
             if (rows.Count == 0) { log.None(none); return; }
@@ -264,6 +279,9 @@ namespace Spor
                 var r = rows[i];
                 log.W(Written(r.F) + (marked ? global::Spor.Aggr.Mark : ""));
                 if (marked) whys.Add(why);
+                // why a flag that stands for several cases was set (Why), unless a sub-line of the record says it already
+                foreach (var w in Reasons(r.F))
+                    if (!r.More.Contains("why: " + w)) log.W("    " + WrittenMore("why: " + w));
                 for (int j = 0; j < r.More.Count; j++)
                 {
                     // a sub-line of a marked record goes with it, unmarked itself

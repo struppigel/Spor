@@ -259,7 +259,7 @@ namespace Spor
         }
 
         /// <summary>A file entry shell item's name: the long name of its 0xBEEF0004 block, else the primary (8.3 or full) name.</summary>
-        static string FileEntryName(byte[] b, int o, int size)
+        internal static string FileEntryName(byte[] b, int o, int size)
         {
             int type = b[o + 2], end = o + size;
             bool uniName = (type & 0x04) != 0;
