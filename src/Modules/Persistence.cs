@@ -573,12 +573,20 @@ namespace Spor.Modules
         /// whose arguments download or run code (irm | iex, a script in ProgramData, -EncodedCommand, Add-MpPreference, ...),
         /// !interpreter-outside for an interpreter where none is installed, !renamed-persisted for a signed decoy in a random folder.
         /// </summary>
-        string Show(string cmd, out string prog, out List<string> fl)
+        /// <param name="loads">How Windows loads the program whatever its name: LoadsDll (a svchost ServiceDll, a COM handler: a PE file
+        /// under a data file's name is !disguised-pe, signed or not), LoadsProgram (an own-process service, a task's action: its
+        /// signature is checked by content, no flag: GameGuard's GameMon.des), null (a Run value: Explorer goes by the extension).</param>
+        string Show(string cmd, out string prog, out List<string> fl, string loads = null)
         {
             prog = Cmd.Program(cmd, c.WinDir);
             fl = Rules.Flags(prog);
             if (Rules.Lol.IsMatch(prog) && !fl.Contains("!lolbin")) fl.Add("!lolbin");
             var real = c.RealCase(prog);
+            // before c.File below: AsCode makes F check the signature of a PE file under a data file's name
+            if (loads != null && c.AsCode(real) && loads == LoadsDll) Disguised(real, fl, "loaded as a DLL");
+            if (Util.Leaf(prog ?? "").Equals("rundll32.exe", StringComparison.OrdinalIgnoreCase)
+                && RundllDll(Cmd.Args(cmd), c.WinDir) is string rd && c.AsCode(rd))
+                Disguised(c.RealCase(rd), fl, "the DLL rundll32 runs");
             if (Names.RenamedDetail(c, real) != null) fl.Add(Names.RenamedFlag);
             if ((Rules.Lol.IsMatch(prog) || Rules.Interpreter.IsMatch(prog)) && Rules.ArgsRunCode(Cmd.Args(cmd))
                 && !(Util.Leaf(prog ?? "").Equals("cmd.exe", StringComparison.OrdinalIgnoreCase)
@@ -628,11 +636,38 @@ namespace Spor.Modules
             else if (!fl.Contains("!unsigned")) fl.Add("!unsigned");
         }
 
-        /// <summary>Program of a command as (path, status) for a table.</summary>
-        (string Path, string Status) ProgF(string cmd, out string prog, out List<string> fl)
+        /// <summary>Program of a command as (path, status) for a table. loads: see Show.</summary>
+        (string Path, string Status) ProgF(string cmd, out string prog, out List<string> fl, string loads = null)
         {
-            Show(cmd, out prog, out fl);
+            Show(cmd, out prog, out fl, loads);
             return Rules.DrivePath.IsMatch(prog) ? c.F(prog) : (Rules.Fix(prog), "-");
+        }
+
+        /// <summary>Show's `loads`: Windows loads the file as a DLL / as a service's program, whatever its name.</summary>
+        const string LoadsDll = "dll", LoadsProgram = "program";
+
+        /// <summary>
+        /// !disguised-pe on `fl` and on every timeline line of the file, with the reason (Ctx.AsCode found a PE file under a data
+        /// file's name).
+        /// </summary>
+        void Disguised(string path, List<string> fl, string how)
+        {
+            if (!fl.Contains(Rules.DisguisedPeFlag)) fl.Add(Rules.DisguisedPeFlag);
+            c.MarkPath(path, Rules.DisguisedPeFlag);
+            Why.Add(path, Rules.DisguisedPeFlag, $"a PE file named {Path.GetExtension(path)}, {how}");
+        }
+
+        /// <summary>
+        /// (pure but for environment variables) The DLL a rundll32 command line loads: its arguments without "/d", up to the comma
+        /// ("C:\x\a.dat,Start" -> "C:\x\a.dat"), unquoted; a name without a folder is in System32. Null without a comma.
+        /// </summary>
+        internal static string RundllDll(string args, string winDir)
+        {
+            var a = Regex.Replace((args ?? "").Trim(), @"^(/d\s+)", "", RegexOptions.IgnoreCase);
+            int comma = a.IndexOf(',');
+            if (comma <= 0) return null;
+            var f = Environment.ExpandEnvironmentVariables(a.Substring(0, comma).Trim().Trim('"'));
+            return f.Contains("\\") ? f : Path.Combine(winDir ?? @"C:\Windows", "System32", f);
         }
 
         /// <summary>
@@ -669,7 +704,8 @@ namespace Spor.Modules
                 var a = Regex.Replace(args, @"^(/d\s+)", "", RegexOptions.IgnoreCase);
                 int comma = a.IndexOf(',');
                 if (comma <= 0) return false;
-                var dll = Full(a.Substring(0, comma));
+                var dll = RundllDll(args, c.WinDir);
+                c.AsCode(dll);   // a PE file under a data file's name: its signature decides, not its name
                 return c.TrustedFile(dll) && !Rules.ArgsSuspicious(a.Substring(comma + 1));
             }
             if (name == "cmd")
@@ -855,7 +891,7 @@ namespace Spor.Modules
                             string dll = null;
                             using (var p = k.OpenSubKey("Parameters")) dll = Convert.ToString(p?.GetValue("ServiceDll"));
                             var cmd = !string.IsNullOrEmpty(dll) && Regex.IsMatch(ip, @"svchost\.exe", Util.RX) ? dll : ip;
-                            var pf = ProgF(cmd, out var prog, out var fl);
+                            var pf = ProgF(cmd, out var prog, out var fl, cmd == dll ? LoadsDll : LoadsProgram);
                             var disp = Log.Item(pf.Path, pf.Status);
                             // Autodetect sees every service, also the ones the whitelist hides (malware dressed as a Windows service)
                             var t = Native.LastWrite(k);
@@ -897,7 +933,7 @@ namespace Spor.Modules
                 var t = e.TimeCreated?.ToUniversalTime();
                 var name = Ev.P(e, 0); var ip = Ev.P(e, 1); var acct = Ev.P(e, 4);
                 var kind = Regex.IsMatch(Ev.P(e, 2) ?? "", "driver", Util.RX) ? "driver" : "service";
-                var pf = ProgF(ip, out var prog, out var fl);
+                var pf = ProgF(ip, out var prog, out var fl, LoadsProgram);
                 var disp = Log.Item(pf.Path, pf.Status);
                 var instItem = $"service installed: {Rules.Fix(name)}: {disp}";
                 c.Observe("service", name, t, instItem); c.Observe("cmd", ip, t, instItem);
@@ -906,7 +942,7 @@ namespace Spor.Modules
                 string dllLine = null; string dprog = null; List<string> dfl = null;
                 if (Regex.IsMatch(prog ?? "", @"\\svchost\.exe$", Util.RX) && SvcDll(name) is string dll)
                 {
-                    var df = ProgF(dll, out dprog, out dfl);
+                    var df = ProgF(dll, out dprog, out dfl, LoadsDll);
                     dllLine = Log.Item(df.Path, df.Status, null, Rules.FlagCol(dfl));
                 }
                 bool trusted = dprog != null ? Trusted(dprog) && Rules.Strong(dfl).Count == 0 : Trusted(prog, Cmd.Args(ip));
@@ -938,7 +974,9 @@ namespace Spor.Modules
                 // installed (a security product reinstalling its drivers is one line with "+N more times" in the SUMMARY)
                 // a well-known publisher's driver in its install folder (quietDriver): context only, without !suspicious-driver
                 var baseFl = quietDriver ? fl.Where(x => x != Rules.SuspiciousDriverFlag).ToList() : fl;
-                var sumFl = (Rules.Strong(baseFl).Count > 0) || (!trusted && badSig) ? baseFl : baseFl.Concat(new[] { "!new-service" }).ToList();
+                // the svchost DLL's own strong flags (!disguised-pe) are the finding: the SUMMARY line names the DLL
+                if (dfl != null) baseFl = baseFl.Concat(Rules.Strong(dfl).Where(x => !baseFl.Contains(x))).ToList();
+                var sumFl =(Rules.Strong(baseFl).Count > 0) || (!trusted && badSig) ? baseFl : baseFl.Concat(new[] { "!new-service" }).ToList();
                 c.Find(t, $"service installed: {Rules.Fix(name)}: {disp}" + (dllLine != null ? ", dll " + dllLine : ""), null, sumFl);
                 e.Dispose();
             }
@@ -995,7 +1033,8 @@ namespace Spor.Modules
                     {
                         var cmd = ex.SelectSingleNode("t:Command", ns)?.InnerText ?? "";
                         var args = ex.SelectSingleNode("t:Arguments", ns)?.InnerText ?? "";
-                        var pf = ProgF(cmd, out var prog, out var fl);
+                        // Task Scheduler starts the program with CreateProcess: a PE file runs whatever its name
+                        var pf = ProgF(cmd, out var prog, out var fl, LoadsProgram);
                         // the task's arguments are not part of its command: what they run is checked here
                         if ((Rules.Lol.IsMatch(prog) || Rules.Interpreter.IsMatch(prog)) && Rules.ArgsRunCode(args) && !fl.Contains("!suspicious")) fl.Add("!suspicious");
                         if (Rules.Miner(prog, args) && !fl.Contains(Rules.MinerFlag)) fl.Add(Rules.MinerFlag);
@@ -1007,7 +1046,7 @@ namespace Spor.Modules
                         // COM handler: the DLL comes from the registry; a per-user CLSID entry overrides the machine one (COM hijacking)
                         var (dll, where) = ComServer(ch.InnerText);
                         if (dll == null) { acts.Add(("", "COM handler " + ch.InnerText, new List<string>(), "COM handler " + ch.InnerText + " (not registered)", "-", "")); continue; }
-                        var pf = ProgF(dll, out var prog, out var fl);
+                        var pf = ProgF(dll, out var prog, out var fl, LoadsDll);
                         if (where != "HKLM") { fl.Add(ComHijackFlag); Why.Add(prog, ComHijackFlag, ComHijackReason(ch.InnerText, where)); }
                         acts.Add((prog, Log.Item(pf.Path, pf.Status) + " (COM handler " + ch.InnerText + ", " + where + ")", fl, pf.Path + " (COM handler, " + where + ")", pf.Status, ""));
                     }
@@ -1209,12 +1248,12 @@ namespace Spor.Modules
                 {
                     var (dll, where) = ComServer(a.Clsid);
                     if (dll == null) continue;   // an unregistered COM handler runs nothing
-                    var cf = ProgF(dll, out var cprog, out var cfl);
+                    var cf = ProgF(dll, out var cprog, out var cfl, LoadsDll);
                     if (where != "HKLM") { cfl.Add(ComHijackFlag); Why.Add(cprog, ComHijackFlag, ComHijackReason(a.Clsid, where)); }
                     acts.Add((cprog, Log.Item(cf.Path, cf.Status), cfl, cf.Path + " (COM handler, " + where + ")", cf.Status, ""));
                     continue;
                 }
-                var pf = ProgF(a.Command, out var prog, out var fl);
+                var pf = ProgF(a.Command, out var prog, out var fl, LoadsProgram);
                 if ((Rules.Lol.IsMatch(prog) || Rules.Interpreter.IsMatch(prog)) && Rules.ArgsRunCode(a.Args) && !fl.Contains("!suspicious")) fl.Add("!suspicious");
                 if (Rules.Miner(prog, a.Args) && !fl.Contains(Rules.MinerFlag)) fl.Add(Rules.MinerFlag);
                 acts.Add((prog, Log.Item(pf.Path, pf.Status) + (a.Args.Length > 0 ? "  " + Rules.Fix(a.Args) : ""), fl, pf.Path, pf.Status, Rules.Fix(a.Args)));

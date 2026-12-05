@@ -55,6 +55,49 @@ namespace Spor
             catch { return PeInfo.Empty; }
         }
 
+        /// <summary>
+        /// (pure) The first bytes of a PE file: "MZ", a PE header offset inside head and "PE\0\0" there. head: the file's start (4 KB is
+        /// enough for every linker's DOS stub).
+        /// </summary>
+        public static bool LooksLikePe(byte[] head)
+        {
+            if (head == null || head.Length < 64 || head[0] != 'M' || head[1] != 'Z') return false;
+            long pe = BitConverter.ToUInt32(head, 0x3C);
+            return pe >= 4 && pe + 4 <= head.Length && head[pe] == 'P' && head[pe + 1] == 'E' && head[pe + 2] == 0 && head[pe + 3] == 0;
+        }
+
+        /// <summary>
+        /// A file with a PE header: "MZ" and "PE\0\0" where its header offset points (up to 64 KB in, as Reader.Headers allows); false
+        /// when it cannot be read. Reads 68 bytes and 4 more, never throws.
+        /// </summary>
+        public static bool IsPeFile(string path)
+        {
+            try
+            {
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 256))
+                {
+                    var dos = ReadAt(fs, 0, 64);
+                    if (dos == null || dos[0] != 'M' || dos[1] != 'Z') return false;
+                    long pe = BitConverter.ToUInt32(dos, 0x3C);
+                    if (pe < 4 || pe > 64 * 1024) return false;
+                    var sig = ReadAt(fs, pe, 4);
+                    return sig != null && sig[0] == 'P' && sig[1] == 'E' && sig[2] == 0 && sig[3] == 0;
+                }
+            }
+            catch { return false; }
+        }
+
+        /// <summary>`count` bytes at `offset`, or null when the file is shorter.</summary>
+        static byte[] ReadAt(Stream s, long offset, int count)
+        {
+            if (offset + count > s.Length) return null;
+            s.Position = offset;
+            var b = new byte[count];
+            int n = 0, r;
+            while (n < count && (r = s.Read(b, n, count - n)) > 0) n += r;
+            return n == count ? b : null;
+        }
+
         const int MaxResEntries = 4096, MaxResName = 256;
 
         /// <summary>

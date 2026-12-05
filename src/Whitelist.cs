@@ -17,7 +17,7 @@ namespace Spor
         /// <summary>The module noise lists (scope "noise:&lt;module&gt;").</summary>
         public static readonly string[] NoiseModules = { "prefetch", "amcache", "exec", "files" };
         static readonly string[] RegexScopes = { "staging", "script-noise", "breadcrumb", "aggr:staging", "webdav-host" };
-        static readonly string[] NameScopes = { "skip-dir", "stale-task", "locked-task", "script-task", "aggr:pair" };
+        static readonly string[] NameScopes = { "skip-dir", "stale-task", "locked-task", "script-task", "aggr:pair", "windows-folder" };
 
         /// <summary>A parsed whitelist file: the values of each scope, in file order.</summary>
         internal sealed class Data
@@ -110,10 +110,12 @@ namespace Spor
         public static List<(Regex Folder, string Signer)> AggrPairs =>
             aggrPairs ?? (aggrPairs = D.Of("aggr:pair").Select(StaleTask).Select(x => (new Regex(x.Task, Util.RX), x.Program)).ToList());
 
-        static HashSet<string> skipDirs, lockedTasks;
+        static HashSet<string> skipDirs, lockedTasks, windowsFolders;
         static Dictionary<string, string> staleTasks;
         /// <summary>NEW FILES: folder names not searched.</summary>
         public static HashSet<string> SkipDirs => skipDirs ?? (skipDirs = new HashSet<string>(D.Of("skip-dir"), Util.IC));
+        /// <summary>NEW FILES: Windows' own folders right below the Windows folder, not read when new (updates recreate them).</summary>
+        public static HashSet<string> WindowsFolders => windowsFolders ?? (windowsFolders = new HashSet<string>(D.Of("windows-folder"), Util.IC));
         /// <summary>Windows tasks only SYSTEM can read.</summary>
         public static HashSet<string> LockedTasks => lockedTasks ?? (lockedTasks = new HashSet<string>(D.Of("locked-task"), Util.IC));
         static Dictionary<string, string> scriptTasks;

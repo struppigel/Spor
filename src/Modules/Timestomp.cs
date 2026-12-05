@@ -105,7 +105,7 @@ namespace Spor.Modules
                 if (others.Count > 0) t.More("same times", Util.Plural(others.Count, "more file", "more files") + " in this folder: " + Util.Clip(string.Join(", ", others), 200));
                 if (x.Score >= MinScore) heads.Add((x.Changed, x.Path, x.Status, x.Created, x.Modified, others.Count));
             }
-            // bursts (10 or more such files under one install root within 5 minutes: a sync client, an unpacked game, a setup without an
+            // bursts (10 or more such files under one install root within 5 minutes, chained while no pause is longer: a sync client, an unpacked game, a setup without an
             // Uninstall key) are one flagged timeline line, so they are one SUMMARY line; this section keeps every file. A file in a drop
             // location, with a strong flag of its own or an unsigned program stays a line of its own.
             var burst = Rules.Whitelist ? Bursts(heads.Select(h => (h.Path, h.Changed, 1 + h.Others, BurstKeeps(h.Path, h.Status))).ToList())
@@ -116,7 +116,7 @@ namespace Spor.Modules
                 if (burst.TryGetValue(h.Path, out var b))
                 {
                     if (b.Root == null) continue;   // folded into its burst's first line
-                    c.Event(h.Changed, "STP", h.Path, StpDetail(h.Created, h.Modified) + $"; +{b.More} more files with set times under {b.Root}\\ within {BurstSpan.TotalMinutes:0} minutes (see TIMESTOMPING)", fl);
+                    c.Event(h.Changed, "STP", h.Path, StpDetail(h.Created, h.Modified) + $"; +{b.More} more files with set times under {b.Root}\\ in one burst ({BurstMin}+ within {BurstSpan.TotalMinutes:0} minutes, no longer pause; see TIMESTOMPING)", fl);
                     continue;
                 }
                 c.Event(h.Changed, "STP", h.Path, StpDetail(h.Created, h.Modified) + (h.Others > 0 ? $"; +{h.Others} more files in this folder with the same creation time" : ""), fl);
@@ -175,29 +175,40 @@ namespace Spor.Modules
 
         /// <summary>
         /// (pure) Bursts of files with set times: BurstMin or more (count = the file and the files of its same-second batch) under one
-        /// BurstRoot within BurstSpan of the burst's first file, files that keep their line (keep) left out. Path
-        /// -> (root, files more) for each burst's first file, (null, 0) for the others in it; files in no burst are not in the result.
+        /// BurstRoot within BurstSpan of one file, files that keep their line (keep) left out. The burst is the whole chain of files
+        /// under the root with no pause longer than BurstSpan around it (an app unpacking for half an hour is one line, not one per 5
+        /// minutes, also when it slows down in the middle). Path -> (root, files more) for each burst's first file, (null, 0) for the
+        /// others in it; files in no burst are not in the result.
         /// </summary>
         internal static Dictionary<string, (string Root, int More)> Bursts(List<(string Path, DateTime Changed, int Count, bool Keep)> files)
         {
             var res = new Dictionary<string, (string, int)>(Util.IC);
             foreach (var g in files.Where(f => !f.Keep).GroupBy(f => BurstRoot(f.Path), Util.IC))
             {
-                var run = new List<(string Path, DateTime Changed, int Count, bool Keep)>();
+                var chain = new List<(string Path, DateTime Changed, int Count, bool Keep)>();
+                bool Dense()   // a window of BurstSpan with BurstMin files, more than one line
+                {
+                    int sum = 0;
+                    for (int i = 0, j = 0; i < chain.Count; sum -= chain[i].Count, i++)
+                    {
+                        while (j < chain.Count && chain[j].Changed - chain[i].Changed <= BurstSpan) sum += chain[j++].Count;
+                        if (j - i > 1 && sum >= BurstMin) return true;
+                    }
+                    return false;
+                }
                 void Close()
                 {
-                    int total = run.Sum(r => r.Count);
-                    if (run.Count > 1 && total >= BurstMin)
+                    if (Dense())
                     {
-                        res[run[0].Path] = (g.Key, total - 1);
-                        foreach (var r in run.Skip(1)) res[r.Path] = (null, 0);
+                        res[chain[0].Path] = (g.Key, chain.Sum(r => r.Count) - 1);
+                        foreach (var r in chain.Skip(1)) res[r.Path] = (null, 0);
                     }
-                    run.Clear();
+                    chain.Clear();
                 }
                 foreach (var f in g.OrderBy(f => f.Changed))
                 {
-                    if (run.Count > 0 && f.Changed - run[0].Changed > BurstSpan) Close();
-                    run.Add(f);
+                    if (chain.Count > 0 && f.Changed - chain[chain.Count - 1].Changed > BurstSpan) Close();
+                    chain.Add(f);
                 }
                 Close();
             }
@@ -323,7 +334,7 @@ namespace Spor.Modules
         /// Round values are what SetFileTime-based tools write; real NTFS times have 100 ns precision. Creation times count more:
         /// archive extraction and installers set round MODIFICATION times all the time (zip stores 2-second times), creation times rarely.
         /// </summary>
-        static readonly Regex FrstExe = new Regex(@"\\FRST(64)?( ?\(\d+\))?\.exe$", RegexOptions.IgnoreCase);
+        internal static readonly Regex FrstExe = new Regex(@"\\FRST(64)?(English)?( ?\(\d+\))?\.exe$", RegexOptions.IgnoreCase);   // FRSTEnglish.exe too
 
         /// <summary>
         /// FRST unpacks its SQLite DLL to C:\FRST\bin with the file's original (old, whole-second) times every time it runs.

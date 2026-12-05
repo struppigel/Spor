@@ -15,6 +15,8 @@
 #   script-noise     regex  NEW FILES: folders where scripts are normal (not listed as new scripts)
 #   breadcrumb       regex  NEW FILES: folders of empty marker files (0 bytes only)
 #   skip-dir         name   NEW FILES: folder names not searched (caches, package folders)
+#   windows-folder   name   NEW FILES: Windows' own folders right below C:\Windows, not read when new (updates recreate them;
+#                    language folders such as en-US are Windows' own without a line here)
 #   stale-task       task => program   PERSISTENCE: Windows tasks whose System32 program feature updates remove
 #   locked-task      task   PERSISTENCE: Windows tasks only SYSTEM can read (access denied is counted, not an error)
 #   script-task      task => script   PERSISTENCE: Windows tasks that run System32's powershell.exe with one script in System32
@@ -119,6 +121,101 @@ skip-dir	.cargo
 skip-dir	.rustup
 skip-dir	venv
 skip-dir	.venv
+
+# src/Modules/Files.cs (NewWindowsFolder): Windows' own folders right below C:\Windows (Windows 10 and 11)
+windows-folder	addins
+windows-folder	appcompat
+windows-folder	apppatch
+windows-folder	AppReadiness
+windows-folder	assembly
+windows-folder	bcastdvr
+windows-folder	BitLockerDiscoveryVolumeContents
+windows-folder	Boot
+windows-folder	Branding
+windows-folder	BrowserCore
+windows-folder	CbsTemp
+windows-folder	Containers
+windows-folder	CSC
+windows-folder	Cursors
+windows-folder	debug
+windows-folder	diagnostics
+windows-folder	DiagTrack
+windows-folder	DigitalLocker
+windows-folder	Downloaded Program Files
+windows-folder	DtcInstall
+windows-folder	ELAMBKUP
+windows-folder	en
+windows-folder	favlinks
+windows-folder	Firmware
+windows-folder	Fonts
+windows-folder	GameBarPresenceWriter
+windows-folder	Globalization
+windows-folder	Help
+windows-folder	IdentityCRL
+windows-folder	IME
+windows-folder	ImmersiveControlPanel
+windows-folder	InboxApps
+windows-folder	INF
+windows-folder	InputMethod
+windows-folder	Installer
+windows-folder	L2Schemas
+windows-folder	LanguageOverlayCache
+windows-folder	LastGood
+windows-folder	LastGood.Tmp
+windows-folder	LiveKernelReports
+windows-folder	Logs
+windows-folder	Media
+windows-folder	Microsoft
+windows-folder	Microsoft.NET
+windows-folder	Migration
+windows-folder	Minidump
+windows-folder	ModemLogs
+windows-folder	OCR
+windows-folder	Offline Web Pages
+windows-folder	Panther
+windows-folder	Performance
+windows-folder	PLA
+windows-folder	PolicyDefinitions
+windows-folder	Prefetch
+windows-folder	PrintDialog
+windows-folder	Provisioning
+windows-folder	Registration
+windows-folder	RemotePackages
+windows-folder	rescache
+windows-folder	Resources
+windows-folder	SchCache
+windows-folder	schemas
+windows-folder	security
+windows-folder	ServiceProfiles
+windows-folder	ServiceState
+windows-folder	servicing
+windows-folder	Setup
+windows-folder	ShellComponents
+windows-folder	ShellExperiences
+windows-folder	SKB
+windows-folder	SoftwareDistribution
+windows-folder	Speech
+windows-folder	Speech_OneCore
+windows-folder	SysArm32
+windows-folder	System
+windows-folder	System32
+windows-folder	SystemApps
+windows-folder	SystemResources
+windows-folder	SystemTemp
+windows-folder	SysWOW64
+windows-folder	TAPI
+windows-folder	Tasks
+windows-folder	Temp
+windows-folder	TempInst
+windows-folder	ToastData
+windows-folder	tracing
+windows-folder	twain_32
+windows-folder	UUS
+windows-folder	Vss
+windows-folder	WaaS
+windows-folder	Web
+windows-folder	WinSxS
+windows-folder	WUModels
 
 # removed by feature updates (24H2+); hidden only when the program is gone from System32 and the task runs nothing else
 stale-task	\Microsoft\Windows\Location\Notifications => LocationNotificationWindows.exe

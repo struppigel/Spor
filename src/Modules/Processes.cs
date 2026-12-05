@@ -76,12 +76,23 @@ namespace Spor.Modules
                 checkedCount++;
                 var path = c.RealCase(c.Long(p.Path));
                 bool outside = !Rules.InTrustedLocation(path);
+                // a program under a data file's name (XMRig started as x986519.dat): its signature decides, not its name; no flag
+                // (Inno Setup runs its setup.tmp from Temp)
+                c.AsCode(path);
                 bool signedOk = c.SignedOk(path);
                 bool argsBad = (Rules.Lol.IsMatch(path) || Rules.Interpreter.IsMatch(path)) && Rules.ArgsSuspicious(Cmd.Args(p.CommandLine));
                 modules.TryGetValue(p.Pid, out var mods);
-                // unsigned modules from outside Windows and Program Files (the first module is the program itself)
+                // unsigned modules from outside Windows and Program Files (the first module is the program itself), and unsigned DLLs
+                // under a data file's name wherever they are (svchost.exe running DIRTYBULK's ServiceDll System32\x123456.dat)
+                var disguised = new HashSet<string>(Util.IC);
+                bool ModuleToCheck(string m)
+                {
+                    if (!Rules.DrivePath.IsMatch(m)) return false;
+                    if (Rules.DataExt.IsMatch(m)) { if (!c.AsCode(m)) return false; disguised.Add(m); return true; }   // AsCode: on disk
+                    return !Rules.InTrustedLocation(m) && Signature.Applies(m) && File.Exists(m);
+                }
                 var badMods = (mods ?? new List<string>()).Skip(1).Select(m => c.RealCase(c.Long(m))).Distinct(Util.IC)
-                    .Where(m => Rules.DrivePath.IsMatch(m) && !Rules.InTrustedLocation(m) && Signature.Applies(m) && File.Exists(m) && !c.SignedOk(m)).ToList();
+                    .Where(m => ModuleToCheck(m) && !c.SignedOk(m)).ToList();
                 c.Observe("path", path, p.Created);
                 c.Observe("cmd", p.CommandLine, p.Created, $"running process {path} (pid {p.Pid}), command line {Rules.Fix(Util.Clip(p.CommandLine))}");
                 foreach (var m in badMods) c.Observe("path", m, p.Created);
@@ -139,6 +150,18 @@ namespace Spor.Modules
                 foreach (var h in hits) { t.More("module", Sideload.ModuleLine(c, h)); Sideload.Events(c, h); }
                 foreach (var m in badMods.Where(m => !hits.Any(h => h.Dll.Path.Equals(m, StringComparison.OrdinalIgnoreCase))))
                 {
+                    // an unsigned DLL under a data file's name: on the module line and in the SUMMARY, not on the process (svchost.exe
+                    // itself is Windows')
+                    if (disguised.Contains(m))
+                    {
+                        var df = c.F(m);
+                        var why = $"a PE file named {Path.GetExtension(m)}, loaded as a module";
+                        t.More("module", Log.Item(df.Path, df.Status, "loaded by " + Path.GetFileName(path) + "; " + why, Rules.DisguisedPeFlag));
+                        c.MarkPath(m, Rules.DisguisedPeFlag);
+                        Why.Add(m, Rules.DisguisedPeFlag, why);
+                        c.Find(File.GetCreationTimeUtc(m), $"{Path.GetFileName(path)} (pid {p.Pid}) loaded {c.File(m)}", why, new List<string> { Rules.DisguisedPeFlag });
+                        continue;
+                    }
                     // a proxy of a Windows DLL, whatever loaded it (an unsigned host is no side-loading hit)
                     string proxy = null;
                     try { if (File.Exists(Path.Combine(c.WinDir, "System32", Path.GetFileName(m)))) proxy = Sideload.WindowsProxy(m, true, Pe.Read(m)); } catch { }
@@ -164,7 +187,7 @@ namespace Spor.Modules
             c.Out.Comment($"{checkedCount} processes checked" + (wmi ? "" : " (WMI not available: no parents and command lines)") +
                           (noAccess > 0 ? $"; {noAccess} listed ones without access to their modules (protected processes)" : "") + ".");
             c.Out.Comment("started = process start (UTC); parent = the parent chain, nearest first (exited = gone; \"was X\" from 4688/Sysmon);" +
-                          " module: = an unsigned module from outside Windows and Program Files.");
+                          " module: = an unsigned module from outside Windows and Program Files, or one named like data (.dat, .tmp, ...) anywhere.");
             if (hidden.Count > 0)
                 c.Out.Comment($"Hidden: {hidden.Values.Sum()} programs installed per user, validly signed by well-known publishers (-nowhitelist lists them): " +
                               string.Join(", ", hidden.OrderByDescending(kv => kv.Value).Select(kv => $"{kv.Key} {kv.Value}")));

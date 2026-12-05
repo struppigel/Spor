@@ -681,6 +681,96 @@ namespace Spor
             return res;
         }
 
+        /// <summary>
+        /// (pure) SUMMARY timeline lines of one known malware family ("known malware SalatStealer: note"): the first
+        /// Autodetect.PerFamily stay, the rest become one finding "Family: N more timeline lines match (see the timeline)" at the
+        /// newest folded line's time, like Autodetect's own findings. A family that copies itself under every program's name filled
+        /// the SUMMARY with 493 lines. Only a line whose shown flags (shown, default its flags) say nothing strong but !known-malware
+        /// folds: one with !defender-detected or !hidden-task too stays, and does not count. Rows in time order; the timeline keeps every
+        /// line.
+        /// </summary>
+        internal static (List<Row> Rows, List<(DateTime T, string Text)> More) FoldKnown(List<Row> rows, Func<Row, List<string>> shown = null)
+        {
+            shown = shown ?? (r => r.Flags ?? new List<string>());
+            const string Known = "known malware ";
+            string Key(Row r)
+            {
+                var d = r.Details ?? "";
+                if (!d.StartsWith(Known, StringComparison.Ordinal)) return null;
+                if (Rules.Strong(shown(r)).Any(f => f != Autodetect.Flag)) return null;   // more to say than the family
+                d = d.Substring(Known.Length);
+                int end = d.IndexOfAny(new[] { ':', ';' });
+                return (end > 0 ? d.Substring(0, end) : d).Trim();
+            }
+            var kept = new List<Row>();
+            var count = new Dictionary<string, int>(StringComparer.Ordinal);
+            var folded = new Dictionary<string, (int N, DateTime Last)>(StringComparer.Ordinal);
+            foreach (var r in rows)
+            {
+                var k = Key(r);
+                if (k == null) { kept.Add(r); continue; }
+                count[k] = count.TryGetValue(k, out var n) ? n + 1 : 1;
+                if (count[k] <= Autodetect.PerFamily) { kept.Add(r); continue; }
+                folded[k] = (folded.TryGetValue(k, out var f) ? f.N + 1 : 1, r.T);
+            }
+            var more = folded.Select(f =>
+            {
+                var family = f.Key;
+                return (f.Value.Last, $"{family}: {f.Value.N} more timeline {(f.Value.N == 1 ? "line matches" : "lines match")} (see the timeline) <==== {Autodetect.Flag}");
+            }).ToList();
+            return (kept, more);
+        }
+
+        internal const string ExclusionText = "Defender exclusion added or changed: ";
+        internal const string ExclusionsText = "Defender exclusions added or changed: ";
+
+        static readonly Regex ExclusionValue = new Regex(
+            @"^(?:HKLM|HKEY_LOCAL_MACHINE)\\SOFTWARE\\(Policies\\)?Microsoft\\Windows Defender\\Exclusions\\(\w+)\\(.+?)(?: = [^\\]*)?$", Util.RX);
+
+        /// <summary>
+        /// (pure) SUMMARY lines of Defender exclusions added for one item within FoldSpan of the first: malware excludes its payload as a
+        /// path, as a process by path and by name, and again through the policy key, 4 to 6 lines per payload. One line, the first:
+        /// "Defender exclusions added or changed: C:\x\a.exe (Paths, Processes, Processes by name, Paths (policy))". The item is the full
+        /// path when one line has it (a name-only Processes line joins the path with its name). Rows in time order; the timeline keeps
+        /// every line.
+        /// </summary>
+        internal static List<Row> FoldExclusions(List<Row> rows)
+        {
+            var res = new List<Row>();
+            var groups = new List<(int At, DateTime First, string Full, string Leaf, List<string> Kinds, List<string> Flags, int N)>();
+            foreach (var r in rows)
+            {
+                var m = r.Src == "DEF" && (r.Obj ?? "").StartsWith(ExclusionText, StringComparison.Ordinal)
+                    ? ExclusionValue.Match(r.Obj.Substring(ExclusionText.Length)) : null;
+                if (m == null || !m.Success) { res.Add(r); continue; }
+                var value = m.Groups[3].Value.Trim().TrimEnd('\\');
+                bool named = value.IndexOf('\\') < 0;
+                var leaf = Util.Leaf(value);
+                var kind = m.Groups[2].Value + (named ? " by name" : "") + (m.Groups[1].Success ? " (policy)" : "");
+                int gi = groups.FindLastIndex(g => r.T - g.First <= FoldSpan
+                    && (named ? g.Leaf.Equals(leaf, StringComparison.OrdinalIgnoreCase)
+                              : (g.Full != null ? g.Full.Equals(value, StringComparison.OrdinalIgnoreCase) : g.Leaf.Equals(leaf, StringComparison.OrdinalIgnoreCase))));
+                if (gi >= 0)
+                {
+                    var g = groups[gi];
+                    if (!g.Kinds.Contains(kind)) g.Kinds.Add(kind);
+                    g.Flags.AddRange(r.Flags ?? new List<string>());
+                    groups[gi] = (g.At, g.First, g.Full ?? (named ? null : value), g.Leaf, g.Kinds, g.Flags, g.N + 1);
+                    continue;
+                }
+                res.Add(r);
+                groups.Add((res.Count - 1, r.T, named ? null : value, leaf, new List<string> { kind }, new List<string>(r.Flags ?? new List<string>()), 1));
+            }
+            foreach (var g in groups.Where(g => g.N > 1))   // the same kind again too: its flags are on the one line
+            {
+                var r = res[g.At];
+                res[g.At] = new Row { T = r.T, Src = r.Src, Status = r.Status, Aggr = r.Aggr, Files = r.Files, Paths = r.Paths, More = r.More, Details = r.Details,
+                                      Obj = $"{ExclusionsText}{g.Full ?? g.Leaf} ({string.Join(", ", g.Kinds)})",
+                                      Flags = g.Flags.Distinct().ToList() };
+            }
+            return res;
+        }
+
         const string InstallText = "service installed: ";
         internal static readonly TimeSpan InstallBurst = TimeSpan.FromMinutes(10);
 
@@ -779,7 +869,7 @@ namespace Spor
                 bool hints = strong.Count > 0 || (Rules.DrivePath.IsMatch(r.Obj ?? "") && strongFolders.Contains(Util.Folder(r.Obj)));
                 return hints ? strong.Concat(Rules.HintsOf(r.Flags)).ToList() : strong;
             }
-            var flagged = FoldFolders(rows.Where(r => Shown(r).Count > 0).ToList(), r => string.Join(" ", Shown(r)));
+            var (flagged, knownMore) = FoldKnown(FoldFolders(FoldExclusions(rows.Where(r => Shown(r).Count > 0).ToList()), r => string.Join(" ", Shown(r))), Shown);
             var lolbins = rows.Where(r => r.Flags.Contains("!lolbin") && Rules.DrivePath.IsMatch(r.Obj ?? "")).Select(r => Util.Leaf(r.Obj)).Distinct(Util.IC).ToList();
             var t = new Table("@time", "[from", "*item", "!status", "=details", "<flags");
             // sorted by time, oldest first; findings without a time (signatures, Run dialog, ...) at the end, in module order
@@ -807,6 +897,7 @@ namespace Spor
                         More: c.FindingMore.TryGetValue(f0.Text ?? "", out var fm) ? fm : NoMore);
             }).ToList();
             findings = FoldInstalls(FoldSideloads(findings));
+            findings.AddRange(knownMore.Select(k => (T: (DateTime?)k.T, Fields: new[] { Log.T(k.T), "Autodetect", k.Text, null, null, null }, More: NoMore)));
             var items = flagged.Select(r => (T: (DateTime?)r.T, Fields: new[] { Log.T(r.T), "timeline " + r.Src, r.Obj, r.Status, r.Details, Rules.FlagCol(Shown(r)) }, More: r.More))
                 .Concat(findings)
                 .Select((x, i) => (x.T, x.Fields, x.More, I: i))

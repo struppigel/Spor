@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.Eventing.Reader;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -274,6 +275,37 @@ namespace Spor.Modules
             return m.Success ? m.Groups[1].Value : null;
         }
 
+        /// <summary>The fields of a detection event (1006-1119) and of a setting change (5007), by name: independent of the message.</summary>
+        static readonly EventLogPropertySelector DetectionFields = Ev.Fields("Threat Name", "Path", "Action Name", "Process Name"),
+                                                 ChangeFields = Ev.Fields("New Value", "Old Value");
+
+        static string selfPath;
+        static string SelfPath
+        {
+            get
+            {
+                if (selfPath != null) return selfPath;
+                try { selfPath = System.Diagnostics.Process.GetCurrentProcess().MainModule?.FileName ?? ""; }
+                catch (Exception) { selfPath = ""; }   // a restricted host: SporExe still knows Spor by its name
+                return selfPath;
+            }
+        }
+
+        static readonly Regex SporExe = new Regex(@"(^|\\)Spor( ?\(\d+\))?\.exe$", Util.RX);
+
+        /// <summary>
+        /// (pure) The "process X" part of a detection line. Spor itself (this run or another Spor.exe): Defender caught the file while
+        /// Spor read it for its hash or signature, which a reader could take for Spor being the malware.
+        /// </summary>
+        internal static string ProcessPart(string proc, string self) =>
+            "process " + proc + ((!string.IsNullOrEmpty(self) && proc.Equals(self, StringComparison.OrdinalIgnoreCase)) || SporExe.IsMatch(proc)
+                ? " (Spor: Defender caught the file while Spor read it)" : "");
+
+        const string NoName = "(name not readable)";
+
+        /// <summary>The first value that is not empty, or null.</summary>
+        static string First(params string[] values) => values.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v))?.Trim();
+
         public const string DetectedFlag = "!defender-detected";
         public const string InExclusionFlag = "!in-defender-exclusion";
 
@@ -330,8 +362,13 @@ namespace Spor.Modules
                         {
                             find = e.Id != 1117 && e.Id != 1007;   // "action taken" repeats the detection
                             var what = e.Id == 1116 || e.Id == 1006 || e.Id == 1015 ? "detected" : e.Id == 1117 || e.Id == 1007 ? "action taken" : "action FAILED";
-                            var name = Ev.Field(m, "Name"); var path = CleanPath(Ev.Field(m, "Path")); var act = Ev.Field(m, "Action"); var proc = Ev.Field(m, "Process Name");
-                            if (t.HasValue && !string.IsNullOrEmpty(name)) detected.Add((t.Value, name));
+                            // the named fields first: the message is empty when Windows cannot format it (a missing or foreign-language
+                            // message file), and its labels are translated on some Windows languages
+                            var dv = Ev.Values(e, DetectionFields, 4);
+                            var name = First(dv[0], Ev.Field(m, "Name")) ?? NoName;
+                            var path = CleanPath(First(dv[1], Ev.Field(m, "Path")));
+                            var act = First(dv[2], Ev.Field(m, "Action")); var proc = First(dv[3], Ev.Field(m, "Process Name"));
+                            if (t.HasValue && name != NoName) detected.Add((t.Value, name));
                             // the line: the threat and what was done; every detected item on a sub-line of its own
                             // a resource on a volume device ("\Device\HarddiskVolume3\Users\x\a.exe") is the file on its drive
                             var items = Resources(path).Select(x => x.Key == "resource" && DeviceFile(x.Value) is string df ? (Key: "file", Value: df) : (Key: x.Key, Value: x.Value))
@@ -349,7 +386,7 @@ namespace Spor.Modules
                             var rest = new List<string>();
                             if (!string.IsNullOrEmpty(act) && act != "Not Applicable") rest.Add("action " + act);
                             // the process that touched the file, unless it is the detected process itself
-                            if (!string.IsNullOrEmpty(proc) && proc != "Unknown" && !more.Any(x => x.Key == "process" && SameProcess(x.Value, proc))) rest.Add("process " + proc);
+                            if (!string.IsNullOrEmpty(proc) && proc != "Unknown" && !more.Any(x => x.Key == "process" && SameProcess(x.Value, proc))) rest.Add(ProcessPart(proc, SelfPath));
                             text = $"Defender {what}: {name}" + (rest.Count > 0 ? " => " + string.Join("; ", rest) : "");
                             if (e.Id == 1118 || e.Id == 1119 || e.Id == 1008) fl.Add("!not-removed");
                             // a miner's command line Defender caught (CmdLine:_...WinShellHost32.exe --algo ... --url stratum://...)
@@ -366,12 +403,17 @@ namespace Spor.Modules
                     case 5004: text = "Defender real-time protection configuration changed: " + Util.Clip(Ev.Field(m, "Feature Name") ?? "", 60) + " " + Util.Clip(Ev.Field(m, "Configuration") ?? "", 40); find = false; break;
                     default:   // 5007: only exclusions and protection turned off; signature/config hashes etc. are routine
                         {
-                            var nv = Ev.Field(m, "New value") ?? Ev.Field(m, "New Value") ?? "";
-                            var ov = Ev.Field(m, "Old value") ?? Ev.Field(m, "Old Value") ?? "";
+                            var cv = Ev.Values(e, ChangeFields, 2);
+                            var nv = First(cv[0], Ev.Field(m, "New value"), Ev.Field(m, "New Value")) ?? "";
+                            var ov = First(cv[1], Ev.Field(m, "Old value"), Ev.Field(m, "Old Value")) ?? "";
                             if (Regex.IsMatch(nv + " " + ov, @"\\Exclusions\\", Util.RX))
                             {
                                 fl.Add(DefenderTamperedFlag);
                                 text = nv.Length > 0 ? "Defender exclusion added or changed: " + nv : "Defender exclusion removed: " + ov;
+                                // when each exclusion came: the first event that adds it (oldest first), unless an older value shows it was
+                                // there before (no limit then)
+                                if (ExclusionKey(ov) is string ok && !exclusionAdded.ContainsKey(ok)) exclusionAdded[ok] = null;
+                                if (ExclusionKey(nv) is string nk && t.HasValue && !exclusionAdded.ContainsKey(nk)) exclusionAdded[nk] = t.Value;
                                 if (nv.Length > 0 && Rules.Miner(ExcludedProcess(nv), null)) fl.Add(Rules.MinerFlag);   // Processes\wildrig-ng.exe
                             }
                             else if (DefenderOff(nv))
@@ -496,14 +538,16 @@ namespace Spor.Modules
                             if (t < c.Since) c.Find(t, $"Defender exclusion ({shown}): {Rules.Fix(n)}", null, xfl);   // time = key changed; newer changes: timeline DEF line
                             // the files in an excluded folder, an excluded program: Defender does not look at them
                             var x = Environment.ExpandEnvironmentVariables(n.Trim().Trim('"'));
+                            // added in the time window: only lines from then on (files written before were scanned)
+                            exclusionAdded.TryGetValue((root + kind + "\\" + n).ToLowerInvariant(), out var since);
                             // a broad one (C:\Users, a drive) is the finding itself: its files are every game and updater of the PC
                             if (kind == "Paths" && Rules.DrivePath.IsMatch(x) && !Rules.BroadExclusion(x))
                             {
-                                c.MarkFolder(x, InExclusionFlag, unsigned: true);
-                                if (File.Exists(x)) c.MarkPath(x, InExclusionFlag);   // a program excluded by its path (Paths\C:\...\python.exe)
+                                c.MarkFolder(x, InExclusionFlag, unsigned: true, since: since);
+                                if (File.Exists(x)) c.MarkPath(x, InExclusionFlag, since);   // a program excluded by its path (Paths\C:\...\python.exe)
                             }
                             else if (kind == "Paths" && Rules.BroadExclusion(x)) broadExclusions++;
-                            else if (kind == "Processes" && Rules.DrivePath.IsMatch(x)) c.MarkPath(x, InExclusionFlag);
+                            else if (kind == "Processes" && Rules.DrivePath.IsMatch(x)) c.MarkPath(x, InExclusionFlag, since);
                         }
                         c.Event(t, "DEF", null, text: $"Defender {kind.ToLowerInvariant()} exclusions{(policy ? " (policy)" : "")} changed (now {names.Length}: {Util.Clip(string.Join(", ", names), 100)})", flags: flag);
                     }
@@ -536,6 +580,23 @@ namespace Spor.Modules
         }
 
         int broadExclusions;
+
+        /// <summary>
+        /// Exclusion key (ExclusionKey) -> when a 5007 event in the time window added it; null when it was there before. Missing: older
+        /// than the events read.
+        /// </summary>
+        readonly Dictionary<string, DateTime?> exclusionAdded = new Dictionary<string, DateTime?>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// (pure) The exclusion a 5007 value names, without its hive and data, in lower case: "HKLM\SOFTWARE\Policies\Microsoft\Windows
+        /// Defender\Exclusions\Paths\C:\x = 0x0" -> "software\policies\microsoft\windows defender\exclusions\paths\c:\x"; null for
+        /// anything else. The same key as a registry value of the exclusion keys (root + kind + "\" + name).
+        /// </summary>
+        internal static string ExclusionKey(string value)
+        {
+            var m = Regex.Match(value ?? "", @"^(?:HKLM|HKEY_LOCAL_MACHINE)\\(.*?\\Exclusions\\[^\\]+\\.+?)(?: = [^\\]*)?$", Util.RX);
+            return m.Success ? m.Groups[1].Value.Trim().ToLowerInvariant() : null;
+        }
 
         public const string HiddenExclusionsFlag = DefenderTamperedFlag;
 

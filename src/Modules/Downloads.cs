@@ -263,7 +263,7 @@ namespace Spor.Modules
         }
 
         static readonly Regex SporName = new Regex(@"^Spor( \(\d+\))?\.exe$", Util.RX);
-        static readonly Regex FrstName = new Regex(@"^FRST(64)?( \(\d+\))?\.exe$", Util.RX);
+        static readonly Regex FrstName = new Regex(@"^FRST(64)?(English)?( \(\d+\))?\.exe$", Util.RX);   // FRSTEnglish.exe too
 
         /// <summary>
         /// (pure with the test hooks) A download of a tool the helper asked for: this Spor.exe (its path, or a Spor.exe that is gone or

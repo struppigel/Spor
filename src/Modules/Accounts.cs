@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using System.Security.Principal;
 using Microsoft.Win32;
 
@@ -35,6 +36,22 @@ namespace Spor.Modules
         [DllImport("netapi32.dll", CharSet = CharSet.Unicode)] static extern int NetLocalGroupGetMembers(string server, string group, int level, out IntPtr buf, int max, out int read, out int total, IntPtr resume);
         [DllImport("netapi32.dll")] static extern int NetApiBufferFree(IntPtr buf);
 
+        /// <summary>
+        /// Accounts an app creates for itself and hides from the sign-in screen, with the service of that app: OpenAI Codex's
+        /// sandbox (CodexSandboxOffline / CodexSandboxOnline, service CodexSandboxService.OpenAI.Codex).
+        /// </summary>
+        static readonly (Regex Account, Regex Service)[] AppAccounts =
+        {
+            (new Regex(@"^CodexSandbox(Offline|Online)$", Util.RX), new Regex(@"^CodexSandboxService\b", Util.RX)),
+        };
+
+        /// <summary>
+        /// (pure) A hidden account an installed app made for itself: its name is one of AppAccounts and the app's service is
+        /// installed (services = the names under HKLM\SYSTEM\CurrentControlSet\Services). Not hidden by -nowhitelist.
+        /// </summary>
+        internal static bool AppAccount(string name, IEnumerable<string> services) =>
+            Rules.Whitelist && AppAccounts.Any(a => a.Account.IsMatch(name ?? "") && services.Any(s => a.Service.IsMatch(s ?? "")));
+
         Ctx c;
 
         public void Execute(Ctx ctx)
@@ -46,6 +63,10 @@ namespace Spor.Modules
                 using (var k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList"))
                     if (k != null) foreach (var n in k.GetValueNames()) if (Convert.ToInt32(k.GetValue(n) ?? 1) == 0) hidden.Add(n);
             }
+            catch { }
+
+            var services = new List<string>();
+            try { using (var k = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services")) if (k != null) services.AddRange(k.GetSubKeyNames()); }
             catch { }
 
             c.Out.Sub("Local accounts", "password set = when the password was last set (for a new account: when it was created)\nlast sign-in = when Windows last loaded the profile; - with \"no profile\" = never signed in");
@@ -73,7 +94,7 @@ namespace Spor.Modules
                         if (loaded.HasValue && (!last.HasValue || loaded > last)) last = loaded;
                         if (Rules.Whitelist && !enabled && builtin.Contains(u.user_id)) continue;
                         var fl = new List<string>();
-                        if (hidden.Contains(u.name) && enabled) fl.Add("!hidden-account");
+                        if (hidden.Contains(u.name) && enabled && !AppAccount(u.name, services)) fl.Add("!hidden-account");
                         bool recent = pwSet.HasValue && pwSet >= c.Since;
                         at.Add(Log.T(pwSet), enabled ? "enabled" : "disabled", admin ? "admin" : "user", Rules.FlagCol(fl), Rules.Fix(u.name),
                                last.HasValue ? Log.T(last) : hasProfile ? "-" : "no profile", Rules.Fix(u.full_name), sid);

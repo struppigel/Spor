@@ -71,8 +71,35 @@ namespace Spor.Modules
 
         public const string NewInWindowsFlag = "!new-in-windows";
 
-        /// <summary>A file inside one of the new folders below System32 / SysWOW64.</summary>
+        /// <summary>A file inside one of the new folders below System32 / SysWOW64 or right below Windows.</summary>
         bool InNewWindowsFolder(string p) => newWinDirs.Any(d => p.StartsWith(d + "\\", StringComparison.OrdinalIgnoreCase));
+
+        /// <summary>The new folders right below Windows (of newWinDirs): read 2 levels deep, where other vendors' software lives too.</summary>
+        readonly HashSet<string> topWinDirs = new HashSet<string>(Util.IC);
+
+        /// <summary>
+        /// A file in a new Windows folder that is no evidence: below System32 / SysWOW64 Windows' own (validly signed by Microsoft); right
+        /// below Windows (ConnectWise's LTSvc, SCCM's ccmcache) any program or library with a valid signature. Scripts never are.
+        /// </summary>
+        bool SignedInNewWindowsFolder(string p) =>
+            topWinDirs.Any(d => p.StartsWith(d + "\\", StringComparison.OrdinalIgnoreCase)) ? Signature.Applies(p) && c.SignedOk(p) : WindowsSigned(p);
+
+        /// <summary>Language folders of Windows (en-US, sr-Latn-RS, qps-ploc): the names of the cultures .NET knows, not any "xy-ZZ".</summary>
+        static readonly HashSet<string> Cultures = new HashSet<string>(
+            System.Globalization.CultureInfo.GetCultures(System.Globalization.CultureTypes.AllCultures).Select(ci => ci.Name)
+                  .Where(n => n.Contains("-")).Concat(new[] { "qps-ploc", "qps-ploca", "qps-plocm" }), Util.IC);
+
+        /// <summary>
+        /// (pure) A folder right below the Windows folder that NEW FILES reads: created in the time window, not a reparse point, not one
+        /// of Windows' own names (whitelist scope windows-folder, language folders), and not created within an hour of the Windows
+        /// install or feature upgrade (osInstallUtc), which recreates all of them.
+        /// </summary>
+        internal static bool NewWindowsFolder(string name, DateTime createdUtc, FileAttributes attr, DateTime since, DateTime? osInstallUtc, ICollection<string> windowsOwn)
+        {
+            if (createdUtc < since || (attr & FileAttributes.ReparsePoint) != 0) return false;
+            if ((windowsOwn != null && windowsOwn.Contains(name)) || Cultures.Contains(name ?? "")) return false;
+            return !(osInstallUtc.HasValue && Math.Abs((createdUtc - osInstallUtc.Value).TotalHours) <= 1);
+        }
 
         /// <summary>
         /// A file of Windows itself: a type that carries a signature, validly signed by Microsoft. Not SignedOk: that is also true for
@@ -92,6 +119,7 @@ namespace Spor.Modules
         public void Execute(Ctx ctx)
         {
             c = ctx; noise = Rules.Noise(Whitelist.Noise("files"));
+            newWinDirs.Clear(); topWinDirs.Clear();   // Scanner.All keeps one instance: a second scan in the window starts afresh
             var sw = Stopwatch.StartNew();
             var roots = new List<(string Dir, bool Archives)>();
             foreach (var p in c.Profiles)
@@ -114,6 +142,17 @@ namespace Spor.Modules
                         if (d.CreationTimeUtc >= c.Since && (d.Attributes & FileAttributes.ReparsePoint) == 0) { roots.Add((d.FullName, false)); newWinDirs.Add(d.FullName); }
                 }
                 catch { }
+            // and folders new right below the Windows folder that are not Windows' own (DIRTYBULK's PUMPBENCH copies its USB worm set
+            // to C:\Windows\rootdir), 2 levels deep; a feature update recreates Windows' folders: none from the hour of an install
+            var shallow = topWinDirs;
+            try
+            {
+                var osInstall = c.OsInstallTime;
+                foreach (var d in new DirectoryInfo(c.WinDir).GetDirectories())
+                    if (NewWindowsFolder(d.Name, d.CreationTimeUtc, d.Attributes, c.Since, osInstall, Whitelist.WindowsFolders))
+                    { roots.Add((d.FullName, false)); newWinDirs.Add(d.FullName); shallow.Add(d.FullName); }
+            }
+            catch { }
 
             var seen = new HashSet<string>(Util.IC);
             var found = new List<(FileInfo F, bool Arch)>();
@@ -136,7 +175,7 @@ namespace Spor.Modules
                     {
                         if ((it.Attributes & FileAttributes.Directory) != 0)
                         {
-                            if ((it.Attributes & FileAttributes.ReparsePoint) == 0 && depth < 7 && !(Rules.Whitelist && SkipDirs.Contains(it.Name))) st.Push((it.FullName, depth + 1));
+                            if ((it.Attributes & FileAttributes.ReparsePoint) == 0 && depth < (shallow.Contains(root) ? 2 : 7) && !(Rules.Whitelist && SkipDirs.Contains(it.Name))) st.Push((it.FullName, depth + 1));
                             continue;
                         }
                         nfiles++;
@@ -179,7 +218,7 @@ namespace Spor.Modules
                             continue;
                         }
                         // a new folder below System32: a Windows update's files are validly signed (hidden); the rest is evidence
-                        if (Rules.Whitelist && InNewWindowsFolder(it.FullName) && WindowsSigned(it.FullName)) continue;
+                        if (Rules.Whitelist && InNewWindowsFolder(it.FullName) && SignedInNewWindowsFolder(it.FullName)) continue;
                         found.Add(((FileInfo)it, isArch));
                     }
                 }
@@ -201,7 +240,7 @@ namespace Spor.Modules
                 if (Rules.DropLocation(g.Key + @"\x")) SideLoading(g.Key, all);
                 foreach (var f in all)
                     if (Names.RenamedDetail(c, f.F.FullName) is string renamed) { f.Flags.Add(Names.RenamedFlag); f.Details.Add(renamed); }
-                foreach (var f in all.Where(f => InNewWindowsFolder(f.F.FullName) && !WindowsSigned(f.F.FullName)))
+                foreach (var f in all.Where(f => InNewWindowsFolder(f.F.FullName) && !SignedInNewWindowsFolder(f.F.FullName)))
                     f.Flags.Add(NewInWindowsFlag);   // not Windows' own (also node.exe signed by OpenJS, .node, .js), in a folder new below System32
                 foreach (var f in all.Where(f => padded.ContainsKey(f.F.FullName)))
                 {

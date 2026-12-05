@@ -164,9 +164,36 @@ namespace Spor
 
         public const string MinerFlag = "!miner";
 
-        /// <summary>Command lines of a cryptominer: a mining pool address (stratum://), an algorithm with a pool, a donation level.</summary>
+        /// <summary>A DLL under a data file's name that Windows loads as code (a svchost ServiceDll x123456.dat): Ctx.AsCode.</summary>
+        public const string DisguisedPeFlag = "!disguised-pe";
+
+        /// <summary>
+        /// PE files that legitimately have no signature type of their own (Signature.Applies): DirectShow filters, codecs, IMEs, TAPI
+        /// providers, resource DLLs, Node and Python modules, Excel, Photoshop and audio plugins, game mod loaders. Ctx.AsCode leaves them
+        /// alone (no signature by content, no !disguised-pe): an unsigned .node module of an Electron app is no finding.
+        /// </summary>
+        public static readonly Regex KnownCodeExt = new Regex(
+            @"\.(ax|acm|ime|tsp|rll|mui|mun|winmd|node|pyd|xll|bpl|8bf|asi|vst3?|aex|tlb|flt|ds|iec|uce|dlm|ppi)$", O);
+
+        /// <summary>
+        /// Names of data, never of code: a module of a running process under such a name is checked (Ctx.AsCode) and flagged. Plugins
+        /// come with every extension there is (Total Commander's .wcx64, Ruby's .so, Photoshop's .8bi, ...), so for modules only these
+        /// count; a ServiceDll, COM handler or rundll32 DLL is checked whatever its name (not KnownCodeExt).
+        /// </summary>
+        public static readonly Regex DataExt = new Regex(@"\.(dat|bin|tmp|log|txt|dmp|db|cfg|ini|jpe?g|png|gif|bmp|pdf)$", O);
+
+        /// <summary>
+        /// Command lines of a cryptominer: a mining pool address (stratum://), an algorithm with a pool, a donation level, or a pool as
+        /// host:port (-o / --url / --pool) together with, in any order, a miner switch (--algo, -a, --coin, --rig-id, --max-cpu-usage,
+        /// --cpu-max-threads-hint) or a wallet as user (-u with 40+ characters): DIRTYBULK's PUMPBENCH starts XMRig renamed to .dat
+        /// with "-o pool:14444 -u wallet --algo=rx/0 --max-cpu-usage=50" and "-o pool:2222 -u wallet --rig-id=... --max-cpu-usage=50".
+        /// </summary>
         static readonly Regex MinerArgs = new Regex(
-            @"\bstratum(\+(tcp|ssl|tls))?://|(^|\s)--algo[\s=]\S+.*\s(--url|--pool|-o)[\s=]\S|(^|\s)--donate-level[\s=]\d", O);
+            @"\bstratum(\+(tcp|ssl|tls))?://|(^|\s)--algo[\s=]\S+.*\s(--url|--pool|-o)[\s=]\S|(^|\s)--donate-level[\s=]\d" +
+            // a dotted host or an IP with its port (not "localhost:8080", not ssh's "-o ProxyJump=host:22"), a switch with a value
+            // (not ssh's "-a -N")
+            @"|^(?=.*(^|\s)(-o|--url|--pool)[\s=][\w-]+(\.[\w-]+)+:\d{2,5}(\s|$))" +
+            @"(?=.*(^|\s)((--algo|-a|--coin|--rig-id|--max-cpu-usage|--cpu-max-threads-hint)[\s=][^\s-]|(-u|--user)[\s=][\w.+-]{40,}(\s|$)))", O);
 
         /// <summary>Programs of well-known cryptominers (also excluded from Defender by name: Exclusions\Processes\wildrig-ng.exe).</summary>
         static readonly Regex MinerName = new Regex(
@@ -224,8 +251,28 @@ namespace Spor
             return sig == null ? d : d + "; " + (sig == "unsigned" || sig == "no access" ? sig : sig + " signature");
         }
 
-        /// <summary>Path inside a folder named like a file, e.g. ab.exe\evil.dll or app.exe.local\x.dll.</summary>
-        public static readonly Regex Disg = new Regex(@"\.(EXE|DLL|SCR|LOCAL)\\", O);
+        /// <summary>Path inside a folder named like a file, e.g. ab.exe\evil.dll or app.exe.local\x.dll (a name before the dot: not .local\).</summary>
+        public static readonly Regex Disg = new Regex(@"(?<=[^\\])\.(EXE|DLL|SCR|LOCAL)\\", O);
+
+        /// <summary>
+        /// (pure) The extension of the folder named like a file a path is in (".exe", Disg), or null. Not a file in a folder of its own
+        /// name: x.exe\x.exe is an archive (x.exe.zip) extracted into a folder named after it. Not a dot folder (~\.local\bin).
+        /// </summary>
+        public static string DisguisedFolder(string p)
+        {
+            if (string.IsNullOrEmpty(p)) return null;
+            var leaf = p.Substring(p.LastIndexOf('\\') + 1);
+            foreach (Match m in Disg.Matches(p))
+            {
+                var start = p.LastIndexOf('\\', m.Index) + 1;
+                var folder = p.Substring(start, m.Index + m.Length - 1 - start);
+                if (!folder.Equals(leaf, System.StringComparison.OrdinalIgnoreCase)) return m.Value.TrimEnd('\\');
+            }
+            return null;
+        }
+
+        /// <summary>(pure) In a folder named like a file (DisguisedFolder).</summary>
+        public static bool InDisguisedFolder(string p) => DisguisedFolder(p) != null;
 
         /// <summary>Double extension, harmless then executable (name.pdf.exe, also padded with spaces).</summary>
         public static readonly Regex Dbl = new Regex(
@@ -771,7 +818,7 @@ namespace Spor
             if (EdgePart(p)) f.Add((DeceptiveNameFlag, "a name that ends in a dot or a space (Explorer cannot open or delete it)"));
             f.AddRange(DriverFlagReasons(p, VulnerableDrivers));
             if (DoubleExt(p)) f.Add((DeceptiveNameFlag, "double extension (" + Dbl.Match(p).Value.Trim() + ")"));
-            if (Disg.IsMatch(p)) f.Add((DeceptiveNameFlag, "in a folder named like a file (" + Disg.Match(p).Value.TrimEnd('\\') + "\\)"));
+            if (DisguisedFolder(p) is string disg) f.Add((DeceptiveNameFlag, "in a folder named like a file (" + disg + "\\)"));
             if (Lol.IsMatch(p) || (name != null && Lol.IsMatch("\\" + name))) f.Add(("!lolbin", null));
             if (LogSyntax.IsMatch(p)) f.Add((DeceptiveNameFlag, "the path contains \" => \" or a status in brackets, made to look like log text"));
             if (WebDav.IsPayloadPath(p)) f.Add((WebDav.PayloadFlag, null));
@@ -898,7 +945,7 @@ namespace Spor
             "!custom-root = context: a self-signed root certificate that is not Windows' own (AV web shields, developer tools, or an older man-in-the-middle proxy)",
             "!settings-changed = context: Settings pages hidden by policy (pages malware hides get !hiding)",
             "!reset-hook = what Windows runs after \"Reset this PC\", at the end of Setup or from an answer file runs code, restores a scheduled task or registry values, or (written in the time window) starts a program outside Windows; also a machine ID kept for after a reset (OldMachineGuid)",
-            "!new-in-windows = program, module or script without a valid signature in a folder new below System32 / SysWOW64",
+            "!new-in-windows = in a folder new below System32 / SysWOW64, a program, module or script not validly signed by Microsoft; in a folder new directly below Windows (not one of Windows' own, not made by a Windows install or upgrade), a script or a program or module without a valid signature",
             "!local-proxy = web traffic goes through a proxy on this PC or the local network, or a proxy script (PAC): it can read and change everything (man-in-the-middle)",
             "!root-cert = a self-signed root certificate that is not Windows' own was added in the time window (lets a proxy read HTTPS)",
             "!hiding = something hidden from the user or the helper (the line says what): Settings pages malware hides (network-proxy, recovery, Windows Security, Windows Update, troubleshooting), an event log cleared, Explorer settings tampered so hidden files cannot be shown (SHOWALL CheckedValue, NoFolderOptions)",
@@ -918,6 +965,7 @@ namespace Spor
             "!from-web = Store/MSIX app installed from a web page (App Installer / ms-appinstaller link), a known malware delivery",
             "!motw-removed = a program wrote Zone.Identifier with ZoneId 0-2 (local/intranet/trusted) and no URL on a new program file, which turns off SmartScreen and download warnings",
             "!sideload = unsigned DLL next to a validly signed program that imports it (DLL side-loading); the line names the program and any proxy evidence",
+            DisguisedPeFlag + " = DLL under a name that is not a code type (.dat, .tmp, .bin, ...) that Windows loads as code: a svchost service's ServiceDll, a rundll32 DLL or a task's COM handler (signed or not), or an unsigned module of a running process named like data (DIRTYBULK's PUMPBENCH: System32\\x123456.dat as ServiceDll); its signature is checked by content",
             "!proxy-exec = started through a Windows program that launches programs for others (forfiles /c, pcalua -a, conhost --headless, cmd /c call, ...), from outside Windows and Program Files; on the launcher's own 4688/SYSMON line: pointed at a program outside them that runs as its own process (not a batch file cmd runs)",
             "!padded = new file inflated with one repeated byte against scanner and sandbox size limits: a program (its overlay) or data next to a new program",
             "!runtime-loader = a script runtime (Python/Ren'Py, AutoIt, Node.js, Electron unless signed by a well-known publisher, Java, Lua) used as a loader: a new launcher with loader signs in its folder (padded or encrypted random-named data, a hidden file next to its scripts, a program it started, or a !motw-removed file near a run), or an interpreter in a Windows folder or a drop location without an uninstaller, started by persistence or running (why: says so)",
@@ -936,7 +984,7 @@ namespace Spor
             "!lolbin-copy = copy of MSBuild, InstallUtil, RegAsm, RegSvcs, AddInProcess, aspnet_compiler, wscript, cscript, mshta or finger (by original name) outside its usual folders, and not validly signed in Windows / Program Files; or a Windows tool under another name (Amcache)",
             "!msi-script-action = cached Windows Installer package that installs into a LocalAppData folder and runs a script host, cmd, PowerShell or a script it installs as a custom action",
             "!poses-as = poses as Windows or a well-known vendor (why: says how): a program named like one of Windows' own processes outside Windows' folders without a valid signature (RuntimeBroker.exe), or named close to one without a valid signature (sxhost.exe, aisvchost.exe, RuntimeBrokerEx.exe); version information that imitates Microsoft's name (Micronsoft), or says Microsoft while another company signed it outside that company's folder; a program in another vendor's folder (ProgramData\\Intel signed by someone else, Program Files\\Microsoft signed by another company); an uninstall entry whose publisher imitates Microsoft; a scheduled task under \\Microsoft\\ or with Microsoft as its author that runs a program without a valid signature; a self-signed root certificate named like one of Windows' own (made to sign malware so it looks like Windows)",
-            "!miner = cryptominer: a command line with a mining pool (stratum://, --algo with --url/-o, --donate-level) or a well-known miner program (xmrig, wildrig, ...), running, persisted, excluded from Defender or caught by it",
+            "!miner = cryptominer: a command line with a mining pool (stratum://, --algo with --url/-o, --donate-level, a host:port pool with a miner switch or a wallet) or a well-known miner program (xmrig, wildrig, ...), running, persisted, excluded from Defender or caught by it",
             "!ps-profile = PowerShell profile (runs at every PowerShell start) with a line that downloads or runs code or starts a file in a drop location or random-looking folder; the files it starts get the flag too",
             "!hidden-vm = persistence starts a hypervisor (qemu-system-*, VBoxHeadless, vmrun) from outside Windows and Program Files: attackers run their tools in a small VM the antivirus cannot see"
         };

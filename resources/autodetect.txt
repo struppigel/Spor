@@ -55,6 +55,7 @@ path	/\\AppData\\Roaming\\(Bloom|Tone|Energy|Cash|Diet|Healthy|Strength|Shape|Co
 task	=\ChromeLoader	ChromeLoader	task	\ChromeLoader	27636
 
 # Stealers and RATs
+path	/\\systemprofile\\AppData\\Local\\tw-[0-9a-f]{1,8}-[0-9a-f]{1,8}-[0-9a-f]{1,8}\.tmp\\(?:[^\\]+\\)?[^\\]+\.exe$/ key=\appdata\local\tw-	SalatStealer	program in a tw-*.tmp folder of the system profile (copies named like the PC's programs, run by tasks and services)	C:\Windows\System32\config\systemprofile\AppData\Local\tw-2c74-d58-26c3c3.tmp\conhost.exe	0
 path	/^[a-z]:\\ProgramData\\(?-i:[0-9a-f]{11,12})(\\|$)/ key=\programdata\	Vidar	folder with an 11-12 hex name in ProgramData	C:\ProgramData\46b035aabd1\x.dll	24345,28324,28325,28326,28327,28328
 path	/\\AppData\\Local\\[A-Za-z]{6,8}\\msu\.exe$/ key=\msu.exe	Vidar	msu.exe in a random folder	C:\Users\anna\AppData\Local\EasInv\msu.exe	28320,28321,28322,28323
 path	/\\MEIPreload\\intdb_win64\\[0-9a-f]{16}\\/ key=\meipreload\	NetSupport RAT	NetSupport client in a hidden cache folder	C:\Users\anna\AppData\Roaming\Microsoft\MEIPreload\intdb_win64\877928661c30ea39\capwind.exe	10059,10084
@@ -120,6 +121,14 @@ path	*\appdata\local\microsoft\windows\contentdelivery\shellhost.exe	Coinminer	f
 path	*\appdata\local\microsoft\windows\systemcache\diagnostics\performancetraces\	Coinminer	miner folder (WinShellHost32.exe)	C:\Users\anna\AppData\Local\Microsoft\Windows\SystemCache\Diagnostics\PerformanceTraces\WinShellHost32.exe	0
 path	*\appdata\local\microsoft\windows\ntprofileindex\	Coinminer	Python miner folder	C:\Users\anna\AppData\Local\Microsoft\Windows\NtProfileIndex\python.exe	0
 task	/^\\(StateRepositoryBroker|RuntimeBroker)$/	Coinminer	task named like a Windows process (runs the miner every minute)	\StateRepositoryBroker	0
+# DIRTYBULK (USB worm, Mandiant 2025): printui.exe side-loads DIRTYBULK from a lookalike "C:\Windows \System32", CUTFAIL installs
+# PUMPBENCH as a svchost DcomLaunch service x+6 digits with ServiceDll System32\x+6 digits.dat, HIGHREPS runs as task console_zero
+service	/^x\d{6}$/	DirtyBulk	PUMPBENCH backdoor service x+6 digits (svchost DcomLaunch, ServiceDll System32\x+6 digits.dat)	x135682	0
+path	/\\System32\\x\d{6}\.dat$/ key=\system32\x	DirtyBulk	PUMPBENCH backdoor or XMRig, a PE file named .dat	C:\Windows\System32\x135682.dat	0
+task	=\console_zero	DirtyBulk	HIGHREPS downloader task (at logon, highest privileges)	\console_zero	0
+path	*\system32\console_zero.exe	DirtyBulk	HIGHREPS downloader	C:\Windows\System32\console_zero.exe	0
+path	/\\rootdir\\x\d{6}\.(vbs|bat|dat)$/ key=\rootdir\x	DirtyBulk	USB worm set (USB drive root and %SystemRoot%\rootdir)	E:\rootdir\x135682.vbs	0
+path	*\windows \system32\printui.	DirtyBulk	DIRTYBULK side-loaded by printui.exe in a lookalike System32 (Windows with a trailing space)	C:\Windows \System32\printui.dll	0
 
 # Proxyware
 path	*\diagnosticsnet\	Proxyware	proxyware / browser injector folder (DiagnosticsNET)	C:\ProgramData\DiagnosticsNET\x.exe	82,19117,19119

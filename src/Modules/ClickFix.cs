@@ -38,8 +38,25 @@ namespace Spor.Modules
             @"^\s*""?([a-z]:\\windows\\(system32|syswow64)\\(windowspowershell\\v1\.0\\)?|[a-z]:\\program files\\powershell\\\d+\\)?" +
             @"(powershell(_ise)?|pwsh|cmd|mshta|msiexec|certutil|wscript|cscript|regsvr32|rundll32|bitsadmin|conhost|forfiles|curl|wget)(\.exe)?""?\s*$", Util.RX);
 
-        /// <summary>(pure) A Run dialog or address bar entry that downloads or runs code (Sus), but not a Windows tool typed alone.</summary>
-        internal static bool Typed(string v) => Sus.IsMatch(v ?? "") && !BareTool.IsMatch(v ?? "");
+        // the words of a fake captcha's text ("# I am not a robot - Cloudflare Ray ID"): in a plain local path they are folder names
+        // ("C:\Games\Once Human"), not a pasted command
+        static readonly Regex CaptchaText = new Regex(@"captcha|verif|robot|human|ray id|cloudflare", Util.RX);
+        static readonly Regex PlainPath = new Regex(@"^\s*[a-z]:\\[^""|`<>%]*$", Util.RX);
+
+        // Windows Spotlight's "Learn about this picture" opens Bing in Edge, and the link lands in the Run dialog's history
+        static readonly Regex Spotlight = new Regex(@"^microsoft-edge:https://www\.bing\.com/[^\s""|`]*$", Util.RX);
+
+        /// <summary>
+        /// (pure) A Run dialog or address bar entry that downloads or runs code (Sus), but not a Windows tool typed alone, a plain
+        /// local path that only has captcha words in a folder name, or a Windows Spotlight link to Bing.
+        /// </summary>
+        internal static bool Typed(string v)
+        {
+            v = v ?? "";
+            if (!Sus.IsMatch(v) || BareTool.IsMatch(v) || Spotlight.IsMatch(v)) return false;
+            if (PlainPath.IsMatch(v) && !Shape.IsMatch(v)) return Sus.IsMatch(CaptchaText.Replace(v, " "));
+            return true;
+        }
 
         /// <summary>(pure) A Windows tool typed alone ("cmd", "powershell"): its name ("cmd"), or null. Correlate.RunDialogChain looks at what followed.</summary>
         internal static string BareToolName(string v)

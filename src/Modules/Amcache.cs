@@ -155,7 +155,7 @@ namespace Spor.Modules
             var m = Rules.DrivePath.Match(p);
             if (!m.Success) return 2;
             var d = m.Groups[1].Value; var rel = m.Groups[2].Value;
-            if (Rules.OddChars(rel) || Rules.DoubleExt(rel) || Rules.Disg.IsMatch(rel)) return 2;
+            if (Rules.OddChars(rel) || Rules.DoubleExt(rel) || Rules.InDisguisedFolder(rel)) return 2;
             if (!Rules.Whitelist) return 2;
             if (!d.Equals(c.SystemDrive, StringComparison.OrdinalIgnoreCase) || Rules.Risky.IsMatch(rel)) return 2;
             if (Rules.InUpdaterStaging(p) && !File.Exists(p)) return 1;   // a staged update package, deleted after the update (am_delta.exe)

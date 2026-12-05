@@ -313,29 +313,40 @@ namespace Spor
         /// <summary>Files NEW FILES flagged !timestomped (old times, written in the window): TIMESTOMPING lists them too.</summary>
         public readonly List<(string Path, DateTime Created, DateTime Modified, DateTime Changed)> Backdated = new List<(string, DateTime, DateTime, DateTime)>();
 
-        readonly Dictionary<string, HashSet<string>> pathMarks = new Dictionary<string, HashSet<string>>(Util.IC);
-        readonly List<(string Folder, string Flag, bool Unsigned)> folderMarks = new List<(string, string, bool)>();
+        readonly Dictionary<string, Dictionary<string, DateTime?>> pathMarks = new Dictionary<string, Dictionary<string, DateTime?>>(Util.IC);
+        readonly List<(string Folder, string Flag, bool Unsigned, DateTime? Since)> folderMarks = new List<(string, string, bool, DateTime?)>();
 
         /// <summary>
         /// A flag for every timeline event of a file, whichever module saw it (Defender detected it, a persisted interpreter outside
         /// its install folder): ApplyMarks puts it on them before the timeline is built, so the file's lines link up in the SUMMARY.
+        /// since: as MarkFolder's (null: always); the same flag marked again keeps the earlier time.
         /// </summary>
-        public void MarkPath(string path, string flag)
+        public void MarkPath(string path, string flag, DateTime? since = null)
         {
             if (string.IsNullOrEmpty(path) || !Rules.DrivePath.IsMatch(path)) return;
-            if (!pathMarks.TryGetValue(path, out var set)) pathMarks[path] = set = new HashSet<string>();
-            set.Add(flag);
+            if (!pathMarks.TryGetValue(path, out var set)) pathMarks[path] = set = new Dictionary<string, DateTime?>(StringComparer.Ordinal);
+            set[flag] = set.TryGetValue(flag, out var had) ? (had.HasValue && since.HasValue ? (had < since ? had : since) : null) : since;
         }
 
         /// <summary>
         /// A flag for the events of every file inside a folder (a Defender path exclusion): see MarkPath. unsigned: only files without a
-        /// valid signature (a game folder a user excluded holds hundreds of signed files; a dropper's payload is unsigned).
+        /// valid signature (a game folder a user excluded holds hundreds of signed files; a dropper's payload is unsigned). since: when
+        /// the folder got what the flag says (a Defender exclusion added in the time window): events from then on (FolderMarkApplies).
         /// </summary>
-        public void MarkFolder(string folder, string flag, bool unsigned = false)
+        public void MarkFolder(string folder, string flag, bool unsigned = false, DateTime? since = null)
         {
             if (string.IsNullOrEmpty(folder) || !Rules.DrivePath.IsMatch(folder)) return;
-            folderMarks.Add((folder.TrimEnd('\\') + "\\", flag, unsigned));
+            folderMarks.Add((folder.TrimEnd('\\') + "\\", flag, unsigned, since));
         }
+
+        /// <summary>How long before a folder mark's time an event still gets it: a dropper writes its payload, then excludes its folder.</summary>
+        public static readonly TimeSpan MarkSlack = TimeSpan.FromHours(1);
+
+        /// <summary>
+        /// (pure) A folder mark from `since` (null: always) applies to an event at `at` (null: no time, as MarksOf without one) from
+        /// MarkSlack before it. Files written days before Temp was excluded were scanned when they were written.
+        /// </summary>
+        internal static bool FolderMarkApplies(DateTime? since, DateTime? at) => !since.HasValue || !at.HasValue || at.Value >= since.Value - MarkSlack;
 
         /// <summary>
         /// Files that stand for a value Autodetect may match: a Startup shortcut's target, an installed program's folder (ends with "\").
@@ -355,14 +366,15 @@ namespace Spor
             if (!list.Any(r => r.Path.Equals(path, StringComparison.OrdinalIgnoreCase) && r.Via == via)) list.Add((path, via));
         }
 
-        /// <summary>The flags MarkPath and MarkFolder give a file (empty when none).</summary>
-        public List<string> MarksOf(string path)
+        /// <summary>The flags MarkPath and MarkFolder give a file (empty when none); at: the time of the line they are for (FolderMarkApplies).</summary>
+        public List<string> MarksOf(string path, DateTime? at = null)
         {
             var f = new List<string>();
             if (string.IsNullOrEmpty(path)) return f;
-            if (pathMarks.TryGetValue(path, out var set)) f.AddRange(set);
-            foreach (var (folder, flag, unsigned) in folderMarks)
-                if (path.StartsWith(folder, StringComparison.OrdinalIgnoreCase) && !f.Contains(flag) && (!unsigned || !SignedOk(path))) f.Add(flag);
+            if (pathMarks.TryGetValue(path, out var set)) f.AddRange(set.Where(m => FolderMarkApplies(m.Value, at)).Select(m => m.Key));
+            foreach (var (folder, flag, unsigned, since) in folderMarks)
+                if (path.StartsWith(folder, StringComparison.OrdinalIgnoreCase) && !f.Contains(flag) && FolderMarkApplies(since, at) && (!unsigned || !SignedOk(path)))
+                    f.Add(flag);
             return f;
         }
 
@@ -373,7 +385,7 @@ namespace Spor
             foreach (var e in Events)
             {
                 if (e.Path == null) continue;
-                var add = MarksOf(e.Path).Where(f => e.Flags == null || !e.Flags.Contains(f)).ToList();
+                var add = MarksOf(e.Path, e.T).Where(f => e.Flags == null || !e.Flags.Contains(f)).ToList();
                 if (add.Count > 0) e.Flags = (e.Flags ?? new List<string>()).Concat(add).ToList();
             }
         }
@@ -601,9 +613,37 @@ namespace Spor
         {
             var real = RealCase(p ?? "");
             if (Alias(real) is string target) real = target;
-            if (!Signature.Applies(real)) return true;
+            if (!SignatureApplies(real)) return true;
             if (!System.IO.File.Exists(real)) { var nw = Replacement(real); return nw != null && SignedOk(Signature.Check(nw)); }
             return SignedOk(Signature.Check(real));
+        }
+
+        /// <summary>Files AsCode found to be PE files under a data file's name (full paths, as RealCase gives them).</summary>
+        readonly HashSet<string> codeFiles = new HashSet<string>(Util.IC), notCode = new HashSet<string>(Util.IC);
+
+        /// <summary>The signature decides: a signable type (Signature.Applies), or a PE file AsCode found under another name.</summary>
+        bool SignatureApplies(string real) => Signature.Applies(real) || codeFiles.Contains(real);
+
+        /// <summary>
+        /// For a file Windows loads as code whatever its name (a service's program or ServiceDll, a rundll32 DLL, a COM handler, a
+        /// process's image or module): true when it is a PE file under a name without a signature type (not Signature.Applies, not one
+        /// of Rules.KnownCodeExt), e.g. DIRTYBULK's ServiceDll System32\x123456.dat. From then on F and SignedOk check its signature
+        /// (WinVerifyTrust and the catalogs read the content, not the name), so it is [unsigned] and no longer trusted by location.
+        /// The caller decides whether the name is a disguise (!disguised-pe for DLLs; programs of own-process services such as
+        /// GameGuard's GameMon.des or Docker's com.docker.service are signed and get no flag). Reads the first 4 KB once per file.
+        /// </summary>
+        public bool AsCode(string p)
+        {
+            if (string.IsNullOrEmpty(p) || !Rules.DrivePath.IsMatch(p)) return false;
+            var real = RealCase(p);
+            if (Alias(real) is string target) real = target;
+            if (codeFiles.Contains(real)) return true;
+            if (Signature.Applies(real) || Rules.KnownCodeExt.IsMatch(real) || notCode.Contains(real)) return false;
+            if (!System.IO.File.Exists(real) || !Pe.IsPeFile(real)) { notCode.Add(real); return false; }
+            codeFiles.Add(real);
+            status.Remove(real + "|" + true);   // a status written before (no signature checked) is out of date
+            status.Remove(real + "|" + false);
+            return true;
         }
 
         /// <summary>A valid signature that is not a known-bad signer's (resources/badsigners.txt).</summary>
@@ -635,6 +675,33 @@ namespace Spor
         {
             InstallFolders();
             return installFolders.Keys.Any(f => (p ?? "").StartsWith(f, StringComparison.OrdinalIgnoreCase));
+        }
+
+        DateTime? osInstall; bool osInstallRead;
+
+        /// <summary>
+        /// When Windows was installed or last upgraded to a new feature version (UTC): InstallTime (FILETIME) of
+        /// HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion, else InstallDate (Unix seconds); null when neither can be read. A feature
+        /// upgrade sets both and recreates Windows' folders (NEW FILES does not read Windows folders made then).
+        /// </summary>
+        public DateTime? OsInstallTime
+        {
+            get
+            {
+                if (osInstallRead) return osInstall;
+                osInstallRead = true;
+                try
+                {
+                    using (var hk = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, Environment.Is64BitOperatingSystem ? RegistryView.Registry64 : RegistryView.Default))
+                    using (var k = hk.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion"))
+                    {
+                        if (k?.GetValue("InstallTime") is long ft && ft > 0) osInstall = DateTime.FromFileTimeUtc(ft);
+                        else if (k?.GetValue("InstallDate") is int s && s > 0) osInstall = DateTimeOffset.FromUnixTimeSeconds((uint)s).UtcDateTime;
+                    }
+                }
+                catch { }
+                return osInstall;
+            }
         }
 
         /// <summary>
@@ -789,7 +856,7 @@ namespace Spor
                             }
                         }
                         catch { sts.Add("no access"); }
-                    if (Signature.Applies(real) && !sts.Contains("no access"))
+                    if (SignatureApplies(real) && !sts.Contains("no access"))
                     {
                         var sg = Signature.Check(real);
                         Signer[disp] = Signature.Describe(sg);

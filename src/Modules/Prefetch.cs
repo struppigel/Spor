@@ -122,15 +122,14 @@ namespace Spor.Modules
                 if (Util.Folder(x.Path).Equals(Util.Folder(Self), StringComparison.OrdinalIgnoreCase) && Util.Leaf(x.Path).StartsWith("spor", StringComparison.OrdinalIgnoreCase)) continue;   // Spor reads files all over the disk: its own list says nothing
                 var pf2 = c.F(x.Path, !NoHash.IsMatch(x.Path));
                 lt.Add(Log.T(x.Last), pf2.Status, Rules.FlagCol(Rules.Flags(x.Path).Concat(x.Injection ? new[] { Rules.InjectionHostFlag } : new string[0])), pf2.Path);
-                // known malware among the loaded files marks the program that loaded them (a dropper, an injected accessory); not a
-                // program in Windows / Program Files (an archiver or a scanner reads such files too), except the accessories
-                bool relate = Rules.AccessoryHost(x.Path) || (Rules.DrivePath.IsMatch(x.Path) && !Rules.InTrustedLocation(x.Path));
+                // known malware among the loaded files marks the program that loaded them (Relates)
+                var signed = new Lazy<bool>(() => c.SignedOk(x.Path));
                 foreach (var s in f)
                 {
                     var r = Real(s);
                     if (!Rules.DrivePath.IsMatch(r)) continue;
                     c.ObserveQuiet(r, x.Last);
-                    if (relate) c.Relate(r, x.Path, "loaded " + Util.Leaf(r));
+                    if (Relates(x.Path, r, () => signed.Value)) c.Relate(r, x.Path, "loaded " + Util.Leaf(r));
                 }
                 foreach (var g in f.GroupBy(Util.Folder, Util.IC))
                 {
@@ -183,7 +182,24 @@ namespace Spor.Modules
             }
         }
 
-        static bool Sus(string s) => Rules.Disg.IsMatch(s) || Rules.DoubleExt(s) || Rules.OddChars(s);
+        /// <summary>
+        /// (pure but for signedOk) Known malware among a program's loaded files marks the program (a dropper, an injected accessory):
+        /// a Windows accessory always; not a program in Windows / Program Files (an archiver or a scanner reads such files too); nor a
+        /// validly signed program outside the drop locations for a file outside its own folder (a file manager or viewer reads files
+        /// for their icons: FilePilot in AppData\Local\Voidstar). A signed decoy side-loading the DLL next to it in Temp is marked, and so
+        /// is a signed interpreter (python.exe, node.exe, AutoIt3.exe: malware runs its scripts with them). signedOk is only called when
+        /// it decides.
+        /// </summary>
+        internal static bool Relates(string program, string file, Func<bool> signedOk)
+        {
+            if (Rules.AccessoryHost(program)) return true;
+            if (!Rules.DrivePath.IsMatch(program ?? "") || Rules.InTrustedLocation(program)) return false;
+            if (Rules.DropLocation(program) || Rules.Interpreter.IsMatch(program)
+                || (file ?? "").StartsWith(Util.Folder(program) + "\\", StringComparison.OrdinalIgnoreCase)) return true;
+            return !signedOk();
+        }
+
+        static bool Sus(string s) => Rules.InDisguisedFolder(s) || Rules.DoubleExt(s) || Rules.OddChars(s);
 
         // A program whose prefetch file list lacks its own image (code injected into a suspended calc.exe or charmap.exe) has only
         // its name in the .pf header. The .pf file name holds a hash of the full device path ("\DEVICE\HARDDISKVOLUME3\WINDOWS\
@@ -297,7 +313,7 @@ namespace Spor.Modules
             if (Rules.OddChars(rel) || Rules.DoubleExt(rel)) return 2;   // x.pdf.lnk in Recent / Start Menu is no double extension
             if (Task.IsMatch(rel) || TmpRoot.IsMatch(rel) || Installer.IsMatch(rel)) return 2;
             if (!Ext.IsMatch(rel)) return 0;
-            if (Rules.Disg.IsMatch(rel) || Inject.IsMatch(rel)) return 2;
+            if (Rules.InDisguisedFolder(rel) || Inject.IsMatch(rel)) return 2;
             if (!Rules.Whitelist) return 2;
             if (!v.Equals(sysSerial, StringComparison.OrdinalIgnoreCase) || Rules.Risky.IsMatch(rel)) return 2;
             // known-noise folders (Discord, VS Code, AppData\Local\Programs ...) hide only validly signed files without flags: token stealers
