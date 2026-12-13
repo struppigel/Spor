@@ -451,6 +451,51 @@ namespace Spor.Modules
         static readonly Regex Det = new Regex(@"^(?<t>\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z?)\s+(?<r>.*\b(DETECTIONEVENT|DETECTION_ADD|DETECTION)\b(?! State).*)$", RegexOptions.CultureInvariant);   // upper case only: "Detection State" lines are routine
         static readonly Regex Sha2 = new Regex(@"sha2=([0-9a-f]{64})", Util.RX);
 
+        /// <summary>An MPLog detection line: "DETECTIONEVENT MPSOURCE_REALTIME Trojan:Win64/X!MTB file:C:\a.exe;process:6976;".</summary>
+        static readonly Regex DetEvent = new Regex(@"\bDETECTIONEVENT\s+\S+\s+(?<n>\S+)\s+(?<i>.*)$", RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// (pure) The threat and the files of an MPLog DETECTIONEVENT line (the text after its time); null for other lines (DETECTION_ADD
+        /// repeats the event). Items are "key:value;" ("file:C:\a b\x.exe;process:6976;"); a file in an archive is the archive.
+        /// </summary>
+        internal static (string Threat, List<string> Files)? MpDetection(string line)
+        {
+            var m = DetEvent.Match(line ?? "");
+            if (!m.Success) return null;
+            var files = m.Groups["i"].Value.Split(';').Select(x => x.Trim())
+                         .Where(x => x.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+                         .Select(x => DetectedPath(x.Substring(5))).Where(x => x.Length > 0).Distinct(Util.IC).ToList();
+            return (m.Groups["n"].Value, files);
+        }
+
+        /// <summary>
+        /// A detection only MPLog has (its Defender event is gone: history deleted, the event log cleared or full; crisp-loot's ACR
+        /// Stealer, brave-boulder's RenLoader MSIs): !defender-detected on the file's lines and a SUMMARY line, one per threat and file
+        /// with how often.
+        /// </summary>
+        void MpLogFindings(IEnumerable<(DateTime T, string R)> lines)
+        {
+            var seen = new Dictionary<string, (DateTime First, DateTime Last, int N, string Threat, List<string> Files)>(Util.IC);
+            foreach (var d in lines.OrderBy(x => x.T))
+            {
+                var md = SameAsEvent(d.T, d.R, detected) ? null : MpDetection(d.R);
+                if (md == null) continue;
+                var (threat, files) = md.Value;
+                var key = threat + "|" + string.Join("|", files);
+                seen[key] = seen.TryGetValue(key, out var s) ? (s.First, d.T, s.N + 1, threat, files) : (d.T, d.T, 1, threat, files);
+            }
+            foreach (var s in seen.Values.OrderBy(x => x.First))
+            {
+                foreach (var f in s.Files) c.MarkPath(f, DetectedFlag);
+                // the item as a Defender event's ("Defender detected: <threat>", the files on file: sub-lines): readers of the log take the
+                // threat from it; how Spor knows it goes to the details
+                var details = "MPLog only, no Defender event of it (detection history deleted, the event log cleared or rolled over)"
+                              + (s.N > 1 ? $"; +{s.N - 1} more times until {Log.T(s.Last)}" : "");
+                c.Find(s.First, $"Defender detected: {Rules.Fix(s.Threat)}", details, new List<string> { DetectedFlag },
+                       s.Files.Select(f => ("file", Rules.Fix(f))).ToList());
+            }
+        }
+
         void MpLog()
         {
             var dir = Path.Combine(Ctx.Env("ProgramData") ?? @"C:\ProgramData", @"Microsoft\Windows Defender\Support");
@@ -504,6 +549,7 @@ namespace Spor.Modules
                     if (!SameAsEvent(d.T, d.R, detected)) c.Event(d.T, "DEF", null, text: "MPLog: " + d.R);
                 }
                 dt.WriteTo(c.Out);
+                MpLogFindings(det);
             }
         }
 

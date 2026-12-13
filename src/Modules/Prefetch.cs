@@ -133,12 +133,15 @@ namespace Spor.Modules
                 }
                 foreach (var g in f.GroupBy(Util.Folder, Util.IC))
                 {
-                    var fl = g.Where(Sus).ToList(); var rest = g.Where(s => !Sus(s)).ToList();
+                    // a script an injected accessory loaded (dllhost.exe running a dropper's batch file elevated): a line of its own
+                    bool Injected(string s) => x.Injection && Rules.InjectedScript(Real(s));
+                    var fl = g.Where(s => Sus(s) || Injected(s)).ToList(); var rest = g.Where(s => !Sus(s) && !Injected(s)).ToList();
                     foreach (var s in fl)
                     {
                         var r = Real(s);
-                        lt.More("loaded", c.FF(r, !NoHash.IsMatch(s), Rules.Strong(Rules.Flags(r))));
-                        c.Find(x.Last, c.File(r), "loaded by " + pf2.Path, Rules.Strong(Rules.Flags(r)));   // time = the program's last run
+                        var flags = Rules.Strong(Rules.Flags(r)).Concat(Injected(s) ? new[] { Rules.InjectionHostFlag } : new string[0]).Distinct().ToList();
+                        lt.More("loaded", c.FF(r, !NoHash.IsMatch(s), flags));
+                        c.Find(x.Last, c.File(r), "loaded by " + pf2.Path, flags);   // time = the program's last run
                     }
                     foreach (var s in rest)   // every file: the paths are needed for removal
                     {

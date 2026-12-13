@@ -282,7 +282,7 @@ namespace Spor.Modules
                 // signed or not: the file's real signature if it is still there (the company name is just metadata anyone can write)
                 var sg = e.G("DriverSigned");
                 bool uns = File.Exists(p) ? !c.SignedOk(p) : sg != null && Convert.ToInt32(sg) != 1;
-                bool outside = !DrvFolder.IsMatch(p);
+                bool outside = !DrvFolder.IsMatch(p) && !Rules.DefenderDriver.IsMatch(p);   // Defender's own scan driver: as in the driver folders
                 int dr = db.Run(e);
                 bool dscan = dr > 0 && db.Runs[dr - 1].Count >= o.Batch;
                 // !suspicious-driver with its reasons (Why): unsigned, outside the driver folders, a random-looking name; !vulnerable-driver

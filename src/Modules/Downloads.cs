@@ -424,7 +424,7 @@ namespace Spor.Modules
                             var app = apps.TryGetValue(id, out var prog) ? prog : AppId.List.TryGetValue(id, out var desc) ? desc + " (" + id + ")" : id;
                             foreach (var e in list.Where(e => !auto || e.Accessed >= c.Since).Take(JumpMax))
                                 // an app's own tasks (custom lists: brave.exe --incognito) only from odd places
-                                if (JumpShown(e.Path, e.Link?.DriveType ?? -1, e.Link?.Net != null, !auto))
+                                if (JumpShown(e.Path, e.Link?.DriveType ?? -1, e.Link?.OnShare ?? false, !auto))
                                     rows.Add((auto ? e.Accessed : f.LastWriteTimeUtc, p.User, app, e, auto ? null : "custom"));
                         }
                         catch (Exception e) { c.Err.Add("jump list " + f.Name + ": " + e.Message); }

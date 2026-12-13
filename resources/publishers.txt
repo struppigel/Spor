@@ -18,6 +18,11 @@ Apple Inc.
 Adobe Inc.
 Intel Corporation	drivers
 Advanced Micro Devices, Inc.	drivers
+Advanced Micro Devices Inc.	drivers (Ryzen Master, chipset; also signed "INC.")
+Advanced Micro Devices	drivers
+Riot Games, Inc.	Vanguard anti-cheat (vgk.sys)
+COGNOSPHERE PTE. LTD.	HoYoverse games and their anti-cheat (HoYoKProtect.sys)
+Corsair Memory, Inc.	iCUE drivers (CorsairLLAccess64.sys)
 NVIDIA Corporation	drivers
 Realtek Semiconductor Corp.	drivers
 Valve Corp.	Steam

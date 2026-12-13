@@ -108,37 +108,130 @@ namespace Spor
             catch (Exception e) { c.Err.Add("USB drive check: " + e.Message); }
             try { RunDialogChains(c); }
             catch (Exception e) { c.Err.Add("Run dialog check: " + e.Message); }
+            try { DownloadHours(c); }
+            catch (Exception e) { c.Err.Add("SRUM download check: " + e.Message); }
         }
 
         /// <summary>How long after a bare tool typed in the Run dialog its follow-ups count (RunDialogChain).</summary>
         internal static readonly TimeSpan RunChainSpan = TimeSpan.FromMinutes(2);
 
         /// <summary>Windows tools that download: one of them run right after the Run dialog is evidence (csc.exe or ilasm.exe alone is not).</summary>
-        static readonly Regex DownloadTool = new Regex(@"\\(curl|wget|powershell|pwsh|mshta|bitsadmin|certutil)\.exe$", Util.RX);
+        internal static readonly Regex DownloadTool = new Regex(@"\\(curl|wget|powershell|pwsh|mshta|bitsadmin|certutil)\.exe$", Util.RX);
 
         /// <summary>A new script, program or shortcut in a user profile: what a ClickFix command drops.</summary>
-        static readonly Regex UserDrop = new Regex(@"^[a-z]:\\users\\[^\\]+\\.+\.(ps1|psm1|bat|cmd|vbs|vbe|js|jse|wsf|hta|exe|dll|scr|msi|lnk|zip)$", Util.RX);
+        internal static readonly Regex UserDrop = new Regex(@"^[a-z]:\\users\\[^\\]+\\.+\.(ps1|psm1|bat|cmd|vbs|vbe|js|jse|wsf|hta|exe|dll|scr|msi|lnk|zip)$", Util.RX);
+
+        /// <summary>(pure) A new script or program in a profile (NEW), also one deleted again (USN, change journal).</summary>
+        internal static bool Drop(TEvent e) => (e.Src == "NEW" || e.Src == "USN") && e.Path != null && UserDrop.IsMatch(e.Path);
+
+        /// <summary>
+        /// SRUM writes its records about once an hour: an SRU event's time is when the record was written, the activity was in the hour
+        /// before it.
+        /// </summary>
+        internal static readonly TimeSpan SrumHour = TimeSpan.FromHours(1);
+
+        /// <summary>(pure) A download tool's SRUM record (SRU) at srumT can hold activity at t: t in (srumT - SrumHour, srumT].</summary>
+        internal static bool InSrumHour(DateTime t, DateTime srumT) => t <= srumT && t > srumT - SrumHour;
 
         /// <summary>
         /// (pure) What followed a bare Windows tool typed in the Run dialog at `t` (ClickFix: the page makes the user open cmd or
         /// PowerShell and paste; RunMRU then holds only "cmd"): file events in (t, t + RunChainSpan], new scripts and programs in a
-        /// profile (NEW) and runs of LOLBins (PF) other than the typed tool. Strong: a new file or a download tool among them. "then:"
-        /// values (time [source] path), at most 5, oldest first.
+        /// profile (NEW) and runs of LOLBins (PF) other than the typed tool; and a download tool's SRUM record (SRU, hourly) that can
+        /// hold such a run (written within an hour after the span). Strong: a new file or a download tool among them. "then:" values
+        /// (time [source] path), at most 5, oldest first.
         /// </summary>
         internal static (bool Strong, List<string> Then) RunDialogChain(string tool, DateTime t, IEnumerable<TEvent> events)
         {
             var then = new List<string>();
             bool strong = false;
-            foreach (var e in events.Where(e => e.Path != null && e.T > t && e.T <= t + RunChainSpan).OrderBy(e => e.T))
+            bool Other(string p) => !Util.Leaf(p).Equals((tool ?? "") + ".exe", StringComparison.OrdinalIgnoreCase);
+            foreach (var e in events.Where(e => e.Path != null && e.T > t && e.T <= t + RunChainSpan + (e.Src == "SRU" ? SrumHour : TimeSpan.Zero))
+                                    .OrderBy(e => e.T))
             {
-                bool dropped = e.Src == "NEW" && UserDrop.IsMatch(e.Path);
-                bool lol = e.Src == "PF" && Rules.Lol.IsMatch(e.Path) && !Util.Leaf(e.Path).Equals((tool ?? "") + ".exe", StringComparison.OrdinalIgnoreCase);
-                if (!dropped && !lol) continue;
+                bool dropped = Drop(e) && e.T <= t + RunChainSpan;
+                bool lol = e.Src == "PF" && e.T <= t + RunChainSpan && Rules.Lol.IsMatch(e.Path) && Other(e.Path);
+                bool srum = e.Src == "SRU" && DownloadTool.IsMatch(e.Path) && Other(e.Path);
+                if (!dropped && !lol && !srum) continue;
                 if (dropped || DownloadTool.IsMatch(e.Path)) strong = true;
-                var line = $"{Log.T(e.T)} [{e.Src}] {Rules.Fix(e.Path)}";
+                var line = ThenLine(e) + (srum ? " => SRUM record: used in the hour before" : "");
                 if (!then.Contains(line)) then.Add(line);
             }
             return (strong, then.Take(5).ToList());
+        }
+
+        static string ThenLine(TEvent e) => $"{Log.T(e.T)} [{e.Src}] {Rules.Fix(e.Path)}";
+
+        /// <summary>(pure) A file that came with a browser download (NEW with a Zone.Identifier URL on a from: sub-line): not what a pasted command drops.</summary>
+        static bool Downloaded(TEvent e) => e.More != null && e.More.Any(m => m.Key == "from" || m.Key == "referrer");
+
+        /// <summary>(pure) A drop (Drop) in a drop location or a random-named folder, not a browser download: what a ClickFix command leaves.</summary>
+        internal static bool StrongDrop(TEvent e) => Drop(e) && (Rules.DropLocation(e.Path) || Names.RandomFolder(e.Path)) && !Downloaded(e);
+
+        /// <summary>
+        /// (pure) A ClickFix chain anchored on a run of the tool (no typed time; ToolRuns): the then: lines as RunDialogChain gives them,
+        /// and the drops that make it evidence. Only a new script or program in a drop location or a random-named folder within
+        /// RunChainSpan counts (StrongDrop): runs of cmd and PowerShell are everyday (an updater's cmd /c powershell), a LOLBin or a
+        /// SRUM record after one is context only.
+        /// </summary>
+        internal static (List<string> Drops, List<string> Then) RunChain(string tool, DateTime run, IEnumerable<TEvent> events)
+        {
+            var all = events.ToList();
+            var drops = all.Where(e => StrongDrop(e) && e.T > run && e.T <= run + RunChainSpan).OrderBy(e => e.T).Select(ThenLine).Distinct().ToList();
+            return (drops, RunDialogChain(tool, run, all).Then);
+        }
+
+        /// <summary>Sources of a program's runs with their start time (BAM: the last run's end; close enough for a console).</summary>
+        static readonly string[] ToolRunSources = { "PF", "BAM" };
+
+        /// <summary>
+        /// (pure) The runs of a bare tool from the Run dialog history that anchor a ClickFix chain (RunDialogChain): runs of
+        /// Windows' own &lt;tool&gt;.exe (PF, BAM) in the events, without the ones within RunChainSpan of a time already checked
+        /// (the newest Run dialog entry's), newest first (the cap keeps the latest chains).
+        /// </summary>
+        internal static List<DateTime> ToolRuns(string tool, IEnumerable<TEvent> events, IEnumerable<DateTime> checkedTimes)
+        {
+            var done = checkedTimes.ToList();
+            return events.Where(e => e.Path != null && ToolRunSources.Contains(e.Src) && Rules.InTrustedLocation(e.Path)
+                                     && Util.Leaf(e.Path).Equals(tool + ".exe", StringComparison.OrdinalIgnoreCase))
+                         .Select(e => e.T).Distinct()
+                         .Where(r => !done.Any(d => Math.Abs((r - d).TotalSeconds) <= RunChainSpan.TotalSeconds))
+                         .OrderByDescending(r => r).ToList();
+        }
+
+        /// <summary>At most this many chain lines per bare tool from runs (a helper's own cmd sessions would repeat them).</summary>
+        const int ToolRunChainsMax = 3;
+
+        /// <summary>
+        /// Windows' own download tools whose first SRUM record next to a new drop is evidence (PowerShell does too much else to tell).
+        /// Only the copies in System32 and SysWOW64: Git's and other programs' curl.exe in Program Files are a developer's.
+        /// </summary>
+        static readonly Regex FetchTool = new Regex(@"^[a-z]:\\windows\\(system32|syswow64)\\(curl|mshta|bitsadmin|certutil)\.exe$", Util.RX);
+
+        /// <summary>
+        /// (pure) Download tools first active in the window (SRU, FetchTool) whose SRUM hour holds the creation of a new script or program
+        /// in a drop location or a random-named folder of a profile (NEW, UserDrop): retro-tile's curl.exe (first seen 14:32, 541 KB
+        /// received) and Temp\Z308.ps1 (created 14:29:45). The drops oldest first.
+        /// </summary>
+        internal static List<(TEvent Srum, List<TEvent> Drops)> DownloadHourDrops(IEnumerable<TEvent> events)
+        {
+            var all = events.ToList();
+            var drops = all.Where(StrongDrop).ToList();
+            return all.Where(e => e.Src == "SRU" && e.Path != null && FetchTool.IsMatch(e.Path))
+                      .Select(s => (Srum: s, Drops: drops.Where(d => InSrumHour(d.T, s.T)).OrderBy(d => d.T).ToList()))
+                      .Where(x => x.Drops.Count > 0).ToList();
+        }
+
+        /// <summary>The SRU line of a download tool whose SRUM hour holds a new drop gets !suspicious and the drops (DownloadHourDrops).</summary>
+        static void DownloadHours(Ctx c)
+        {
+            foreach (var (s, drops) in DownloadHourDrops(c.Events))
+            {
+                s.Flags = (s.Flags ?? new List<string>()).Concat(new[] { "!suspicious" }).Distinct().ToList();
+                s.Extra = string.Join("; ", new[] { s.Extra, "used in the hour a new script or program appeared in the profile (ClickFix download)" }
+                                                .Where(x => !string.IsNullOrEmpty(x)));
+                s.More = (s.More ?? new List<(string Key, string Value)>())
+                         .Concat(drops.Take(5).Select(d => ("near", $"{Log.T(d.T)} [{d.Src}] {Rules.Fix(d.Path)}"))).ToList();
+            }
         }
 
         static readonly Regex RunText = new Regex(@"Run dialog: (.*)$", Util.RX);
@@ -149,11 +242,14 @@ namespace Spor
         /// </summary>
         static void RunDialogChains(Ctx c)
         {
+            var checkedTimes = new Dictionary<string, List<DateTime>>(Util.IC);   // tool -> times of newest entries already checked
             foreach (var e in c.Events.Where(e => e.Src == "RUN" && e.Path == null && e.Text != null).ToList())
             {
                 var m = RunText.Match(e.Text);
                 var tool = m.Success ? Modules.ClickFix.BareToolName(m.Groups[1].Value) : null;
                 if (tool == null) continue;
+                if (!checkedTimes.TryGetValue(tool, out var ts)) checkedTimes[tool] = ts = new List<DateTime>();
+                ts.Add(e.T);
                 var (strong, then) = RunDialogChain(tool, e.T, c.Events);
                 if (then.Count == 0) continue;
                 e.More = (e.More ?? new List<(string Key, string Value)>()).Concat(then.Select(x => ("then", x))).ToList();
@@ -162,6 +258,46 @@ namespace Spor
                 e.Extra = string.Join("; ", new[] { e.Extra, $"followed within {RunChainSpan.TotalMinutes:0} minutes by a new script or program or a download tool (ClickFix)" }
                                                .Where(x => !string.IsNullOrEmpty(x)));
             }
+
+            // a bare tool further down the history has no time of its own (retro-tile: "cmd" at order 6 after the user typed five more
+            // entries looking into it): each run of the tool anchors the chain, and one with a new drop is a timeline line of its own
+            var reported = new HashSet<string>(c.Events.Where(e => e.Src == "RUN" && e.More != null)
+                                                       .SelectMany(e => e.More.Where(x => x.Key == "then").Select(x => x.Value)), Util.IC);
+            foreach (var g in c.RunMruTools.GroupBy(x => x.Tool, Util.IC))
+            {
+                var tool = g.Key.ToLowerInvariant();
+                var order = g.Min(x => x.Order);
+                var done = checkedTimes.TryGetValue(tool, out var ts) ? ts : new List<DateTime>();
+                foreach (var (run, then) in RunChains(tool, c.Events, done, reported))
+                    c.Events.Add(new TEvent
+                    {
+                        T = run, Src = "RUN",
+                        // a prefetch run has no user; the entry's place says how far back it was typed
+                        Text = $"{tool}.exe run; Run dialog history has \"{tool}\" (entry {order}" + (order > 1 ? ", typed at an unknown time)" : ")"),
+                        Extra = $"followed within {RunChainSpan.TotalMinutes:0} minutes by a new script or program in a drop location (ClickFix)",
+                        Flags = new List<string> { "!suspicious" },
+                        More = then.Select(x => ("then", x)).ToList(),
+                    });
+            }
+        }
+
+        /// <summary>
+        /// (pure) The run-anchored chains of a tool to report (RunChain with a drop), newest first, at most ToolRunChainsMax: each needs
+        /// a drop no newer chain and no Run dialog line reported yet (reported: their then: lines; the drops of each chain are added).
+        /// One cmd session with child cmd.exe runs, or a run long after the typed one, is one line.
+        /// </summary>
+        internal static List<(DateTime Run, List<string> Then)> RunChains(string tool, IList<TEvent> events, IEnumerable<DateTime> checkedTimes, ISet<string> reported)
+        {
+            var res = new List<(DateTime, List<string>)>();
+            foreach (var run in ToolRuns(tool, events, checkedTimes))
+            {
+                var (drops, then) = RunChain(tool, run, events);
+                if (drops.Count == 0 || drops.All(reported.Contains)) continue;
+                reported.UnionWith(drops);
+                res.Add((run, then));
+                if (res.Count == ToolRunChainsMax) break;
+            }
+            return res;
         }
 
         /// <summary>The detail a folded ShimCache time gets after its time.</summary>

@@ -549,6 +549,14 @@ namespace Spor.Modules
         }
 
         /// <summary>
+        /// (pure) The path's file name is `name`. Not Path.GetFileName: timeline paths can hold characters .NET Framework refuses in a
+        /// path (Defender's container items "x.wsf-&gt;(SCRIPT0000)-&gt;[WSF]", "x.zip|https://..."), and its exception skipped the
+        /// whole Action1 and UltraVNC checks (brave-boulder, eager-aspen, silken-fawn).
+        /// </summary>
+        internal static bool LeafIs(string path, string name) =>
+            path != null && Util.Leaf(path).Equals(name, StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>
         /// Action1 (cloud only, no server in a config): its folder %WinDir%\Action1 and service "Action1 Agent", the scripts an admin
         /// ran (scripts\Run_Command_*, Run_PowerShell_*), the packages it deployed (package_downloads), remote sessions
         /// (agent1_remote.exe), and the installer URL with the organization ID (app.action1.com/agent/...) when a download shows it.
@@ -558,9 +566,9 @@ namespace Spor.Modules
             var a1 = Path.Combine(c.WinDir, "Action1");
             var svc = ServiceProgram("Action1 Agent");
             var remote = new List<(DateTime? T, string Path)>();
-            foreach (var e in c.Events.Where(e => e.Path != null && Path.GetFileName(e.Path).Equals("agent1_remote.exe", StringComparison.OrdinalIgnoreCase)))
+            foreach (var e in c.Events.Where(e => LeafIs(e.Path, "agent1_remote.exe")))
                 remote.Add((e.T, e.Path));
-            foreach (var l in c.Launches.Where(l => l.Child != null && Path.GetFileName(l.Child).Equals("agent1_remote.exe", StringComparison.OrdinalIgnoreCase)))
+            foreach (var l in c.Launches.Where(l => LeafIs(l.Child, "agent1_remote.exe")))
                 remote.Add((l.T, l.Child));
             var urls = new List<(DateTime T, string Url)>();
             foreach (var e in c.Events)
@@ -621,7 +629,7 @@ namespace Spor.Modules
             var progs = c.Observed.Where(o => o.Kind == "path").Select(o => o.Value)
                 .Concat(c.Observed.Where(o => o.Kind == "run" || o.Kind == "service" || o.Kind == "task").Select(o => Cmd.Program(o.Value, c.WinDir)))
                 .Concat(c.Events.Select(e => e.Path)).Concat(c.Launches.Select(l => l.Child));
-            inis.AddRange(progs.Where(p => p != null && Rules.DrivePath.IsMatch(p) && Path.GetFileName(p).Equals("winvnc.exe", StringComparison.OrdinalIgnoreCase))
+            inis.AddRange(progs.Where(p => Rules.DrivePath.IsMatch(p ?? "") && LeafIs(p, "winvnc.exe"))
                                .Select(p => Path.Combine(Path.GetDirectoryName(p), "ultravnc.ini")));
             foreach (var ini in inis.Select(c.RealCase).Distinct(Util.IC).Where(File.Exists))
                 try

@@ -110,7 +110,14 @@ namespace Spor
         /// <summary>Where the target came from: "link info", "relative path", "environment block" or "item list".</summary>
         public string TargetFrom;
 
-        public string Where => DriveType == 5 ? "on a CD/DVD or mounted ISO" : DriveType == 2 ? "on a removable drive" : DriveType == 4 || Net != null ? "on a network share" : null;
+        /// <summary>
+        /// Where the target is when not on a fixed drive. A link to a file in a shared local folder holds both the local volume (fixed)
+        /// and the share's name: that one is local (patched-timber, wired-mesa: every Desktop file "on a network share").
+        /// </summary>
+        public string Where => DriveType == 5 ? "on a CD/DVD or mounted ISO" : DriveType == 2 ? "on a removable drive" : OnShare ? "on a network share" : null;
+
+        /// <summary>The target is on a network share (Where): a network drive, or a share name without a fixed local volume.</summary>
+        public bool OnShare => DriveType == 4 || (Net != null && DriveType != 3 && DriveType != 2 && DriveType != 5);
 
         /// <summary>The icon as Windows uses it: the expanded-variables block if there is one, else the icon location; with ",index".</summary>
         public string Icon

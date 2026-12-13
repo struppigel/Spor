@@ -142,6 +142,12 @@ namespace Spor
         public readonly Dictionary<string, string> UsbVolumes = new Dictionary<string, string>(Util.IC);
         public readonly Dictionary<string, (string Label, DateTime? Since)> UsbLetters = new Dictionary<string, (string, DateTime?)>(Util.IC);
 
+        /// <summary>
+        /// Windows tools typed alone in the Run dialog (ClickFix.BareToolName: "cmd", "powershell"), per user with their place in the
+        /// history (1 = newest). Only the newest has a time: Correlate anchors the others on the tool's runs.
+        /// </summary>
+        public readonly List<(string User, string Tool, int Order)> RunMruTools = new List<(string, string, int)>();
+
         /// <summary>Script-runtime launchers (Correlate): never hidden by the signer whitelist, like interpreters.</summary>
         public readonly HashSet<string> RuntimeLaunchers = new HashSet<string>(Util.IC);
 
@@ -150,6 +156,23 @@ namespace Spor
 
         /// <summary>A file line from c.File() whose signature is missing or not valid.</summary>
         public static bool BadSig(string status) => status != null && (status.Contains("unsigned") || status.Contains(" signature"));
+
+        /// <summary>
+        /// (pure) A program Spor could not open (status "no access": a running payload keeps its file open exclusively) in a drop location
+        /// or a random-named folder, outside trusted locations: no signature could be checked, which there is as telling as a bad one
+        /// (clever-kernel's ProgramData\acle\acle.exe and tidy-quiver's 931 MB gloclastash.exe, both run by a new task).
+        /// </summary>
+        public static bool LockedDrop(string prog, string status) =>
+            status != null && status.Contains("no access") && Rules.DrivePath.IsMatch(prog ?? "") && !Rules.InTrustedLocation(prog)
+            && (Rules.DropLocation(prog) || Names.RandomFolder(prog));
+
+        /// <summary>(pure) An auto-start program without a verified signature: a bad one (BadSig) or none checked (LockedDrop).</summary>
+        public static bool Unverified(string prog, string status) => BadSig(status) || LockedDrop(prog, status);
+
+        /// <summary>(pure) The why: of !unsigned on a program LockedDrop found; "> N MB" in the status says it is also too big to hash.</summary>
+        public static string LockedReason(string status) =>
+            "Spor could not open it (locked, usually by the running program itself), so its signature is not verified"
+            + (status != null && status.Contains(" MB, not hashed") ? "; too big to hash (padded malware is hundreds of MB)" : "");
         public string Module = "";
 
         List<Hive> hives;
@@ -838,7 +861,7 @@ namespace Spor
             if (!status.TryGetValue(real + "|" + hash, out var st))
             {
                 var sts = new List<string>();
-                if (!System.IO.File.Exists(real)) sts.Add("gone");
+                if (!System.IO.File.Exists(real)) { if (!Directory.Exists(real)) sts.Add("gone"); }   // a folder (jump lists, Recent) is there
                 else
                 {
                     try { var fm = new FileInfo(real); Meta[disp] = (fm.Length, fm.CreationTimeUtc, fm.LastWriteTimeUtc); } catch { }

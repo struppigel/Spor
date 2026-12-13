@@ -196,8 +196,12 @@ namespace Spor.Modules
                 var f = c.F(r.Path);
                 st.Add(Log.T(r.First), Log.T(r.Last), Cmd.Bytes(r.Sent), Cmd.Bytes(r.Recv), r.User, f.Status, Rules.FlagCol(fl), f.Path);
                 if (Aggr.On && fl.Count == 0) st.Aggr(NetAggr(r.Path));
-                // timeline: the 60 programs that sent the most (the table lists all)
-                if (k++ < 60 || Rules.Strong(fl).Count > 0) c.Event(r.First, "SRU", r.Path, $"SRUM first activity in the window; sent {Cmd.Bytes(r.Sent)} in total");
+                // timeline: the 60 programs that sent the most (the table lists all), and Windows' download tools that received data
+                // (curl.exe in a ClickFix chain sends almost nothing: Correlate needs its line)
+                bool fetched = r.Recv > 0 && Correlate.DownloadTool.IsMatch(r.Path);
+                if (k++ < 60 || Rules.Strong(fl).Count > 0 || fetched)
+                    c.Event(r.First, "SRU", r.Path, $"SRUM first activity in the window; sent {Cmd.Bytes(r.Sent)}" +
+                            (fetched ? $", received {Cmd.Bytes(r.Recv)}" : "") + " in total");
                 if (r.Sent >= 50L << 20 && !c.SignedOk(r.Path))
                 {
                     // what the file is (an interpreter where none is installed, Defender detected it, ...), else the upload as context

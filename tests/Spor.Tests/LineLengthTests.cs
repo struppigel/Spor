@@ -121,7 +121,9 @@ namespace Spor.Tests
             var set = Rules.ParsePublishers(Util.Embedded(Rules.PublishersFile));
             foreach (var s in new[] { "Microsoft Windows", "Microsoft Corporation", "Google LLC", "Discord Inc.", "Valve", "Docker Inc", "Notion Labs, Inc.", "Malwarebytes Inc" })
                 Assert.Contains(s, set);
-            Assert.Equal(36, set.Count);   // 0.7.2: Malwarebytes Inc and Corporation (native-messaging host of its browser extension)
+            // 0.7.2: Malwarebytes Inc and Corporation (native-messaging host of its browser extension); 0.20.0: driver signers from
+            // the 2026-12 log review (AMD's other spellings, Riot Vanguard, HoYoverse anti-cheat, Corsair)
+            Assert.Equal(41, set.Count);
         }
 
         [Fact]

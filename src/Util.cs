@@ -149,9 +149,24 @@ namespace Spor
         /// <summary>An offline or cloud-only file (OneDrive placeholder): reading it starts a download or blocks.</summary>
         public static bool Placeholder(FileInfo fi) => (fi.Attributes & SkipFile) != 0;
 
+        /// <summary>A Store app's folder in AppData\Local\Packages: its package family name, "Name_" and a 13-character publisher ID.</summary>
+        static readonly Regex PackageFamily = new Regex(@"^[a-z0-9][a-z0-9.\-]*_[a-z0-9]{13}$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// (pure) A folder walks leave out as Store app data: a Store app's own folder in AppData\Local\Packages (PackageFamily), or
+        /// a folder named Packages anywhere else (NuGet, package caches). AppData\Local\Packages itself is entered: malware puts
+        /// folders there that are no app's (tranquil-level: a fake Google Translate extension in Packages\Extensions\&lt;hash&gt;).
+        /// </summary>
+        public static bool StoreSkip(string folder)
+        {
+            var name = Leaf(folder ?? ""); var parent = Folder(folder ?? "");
+            if (parent.EndsWith(@"\AppData\Local\Packages", StringComparison.OrdinalIgnoreCase)) return PackageFamily.IsMatch(name);
+            return name.Equals("Packages", StringComparison.OrdinalIgnoreCase) && !parent.EndsWith(@"\AppData\Local", StringComparison.OrdinalIgnoreCase);
+        }
+
         /// <summary>
         /// Files matching the patterns (filtered by Windows, fast), up to depth folder levels below dir.
-        /// Does not follow junctions/symlinks, skips cloud placeholders and Store app "Packages" folders.
+        /// Does not follow junctions/symlinks, skips cloud placeholders and Store apps' folders (StoreSkip).
         /// </summary>
         public static IEnumerable<FileInfo> Walk(string dir, int depth, params string[] patterns)
         {
@@ -173,7 +188,7 @@ namespace Spor
                 DirectoryInfo[] ds;
                 try { ds = di.GetDirectories(); } catch { continue; }
                 foreach (var sd in ds)
-                    if ((sd.Attributes & FileAttributes.ReparsePoint) == 0 && !sd.Name.Equals("Packages", StringComparison.OrdinalIgnoreCase))
+                    if ((sd.Attributes & FileAttributes.ReparsePoint) == 0 && !StoreSkip(sd.FullName))
                         st.Push(new KeyValuePair<string, int>(sd.FullName, e.Value + 1));
             }
         }

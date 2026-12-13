@@ -59,11 +59,12 @@ namespace Spor.Modules
             c.Out.Comment("B = creation (born) time, M = modification time, as the file has them now.");
             var t = new Table("@info changed", "!status", "B", "M", "*file");
             var found = new List<(DateTime Changed, int Score, string Path, string Status, DateTime Created, DateTime Modified, List<string> Signals)>();
+            var gone = new List<(DateTime Created, DateTime Deleted, string Path)>();
             foreach (var d in DriveInfo.GetDrives())
             {
                 try { if (d.DriveType != DriveType.Fixed || d.DriveFormat != "NTFS") continue; } catch { continue; }
                 var drive = d.Name.TrimEnd('\\');
-                try { Scan(drive, found); }
+                try { Scan(drive, found, gone); }
                 catch (Exception e) { c.Err.Add(drive + ": " + e.Message); }
             }
             // Windows Update's packages keep the times they were built with (Deployment.cab, ...): whitelist
@@ -129,6 +130,61 @@ namespace Spor.Modules
                 var f = c.F(b.Path);
                 t.Add(Log.T(b.Changed), f.Status, Exact(b.Created), Exact(b.Modified), f.Path);
                 t.More("signal", "written in the time window with older times (NEW FILES)");
+            }
+            t.WriteTo(c.Out);
+            ShortLivedFiles(gone);
+        }
+
+        /// <summary>At most this many created-and-deleted files are listed (and put on the timeline), the newest.</summary>
+        const int ShortLivedMax = 40;
+
+        /// <summary>PowerShell's AppLocker test scripts: created and deleted at every start of PowerShell.</summary>
+        static readonly Regex PolicyTest = new Regex(@"\\__PSScriptPolicyTest_[^\\]*$", Util.RX);
+
+        /// <summary>The Windows folder (Windows\Temp): Windows Update and installers running as SYSTEM create and delete scripts there all day.</summary>
+        static readonly Regex InWindows = new Regex(@"^[a-z]:\\windows\\", Util.RX);
+
+        /// <summary>
+        /// Folders installers unpack into and delete again: Inno Setup's is-*.tmp, NSIS's ns*.tmp, PyInstaller's _MEI*, any *.tmp folder,
+        /// WiX Burn's .be and .cr folders (Temp\{GUID}\.be\vc_redist.exe).
+        /// </summary>
+        static readonly Regex InstallerTemp = new Regex(@"\\([^\\]+\.tmp|_MEI\d+|~ns[a-z]+\.tmp|\.be|\.cr)\\", Util.RX);
+
+        static readonly Regex ProgramExt = new Regex(@"\.(exe|dll|scr|com|pif|cpl)$", Util.RX);
+
+        /// <summary>(pure) A name ShortLived can keep (a program or a script read for content): the cheap test before its folder is looked up.</summary>
+        internal static bool ShortLivedName(string name) => ProgramExt.IsMatch(name ?? "") || Files.ContentTypes.IsMatch(name ?? "");
+
+        /// <summary>
+        /// (pure) A file created and deleted again in the time window worth listing: a script where NEW FILES reads scripts
+        /// (Files.ReadsContent: cmd, PowerShell, WSH, HTA in a drop location or a random-named folder, in Temp at most one folder
+        /// down), or a program in a drop location or a random-named folder; not in the Windows folder, not PowerShell's AppLocker test scripts, not in an
+        /// installer's unpack folder. A ClickFix command's payload often deletes itself (retro-tile: AppData\Local\RVLTL3XHLZ91\HOST.BAT).
+        /// </summary>
+        internal static bool ShortLived(string path)
+        {
+            if (string.IsNullOrEmpty(path) || PolicyTest.IsMatch(path) || InstallerTemp.IsMatch(path) || InWindows.IsMatch(path)) return false;
+            if (ProgramExt.IsMatch(path)) return (Rules.DropLocation(path) || Names.RandomFolder(path)) && Files.NotDeepInTemp(path);
+            return Files.ReadsContent(path, 0);
+        }
+
+        /// <summary>Programs and scripts created and deleted again (ShortLived): a subsection, and USN timeline lines the ClickFix checks read.</summary>
+        void ShortLivedFiles(List<(DateTime Created, DateTime Deleted, string Path)> gone)
+        {
+            var list = gone.Where(g => g.Created >= c.Since).GroupBy(g => g.Path + "|" + g.Created.Ticks, Util.IC).Select(g => g.First())
+                           .OrderByDescending(g => g.Created).ToList();
+            c.Out.Sub("Programs and scripts created and deleted again",
+                "From the change journal: cmd, PowerShell, WSH and HTA scripts and programs in Temp (at most one folder down), Downloads, Desktop, the top of AppData or ProgramData, or a random-named folder.\n" +
+                "A ClickFix payload often deletes itself. The Windows folder, installer unpack folders (*.tmp, _MEI*, .be, .cr) and PowerShell's test scripts are left out.\n" +
+                "time = created");
+            if (list.Count == 0) { c.Out.None(); return; }
+            if (list.Count > ShortLivedMax) c.Out.Comment($"The newest {ShortLivedMax} of {list.Count}.");
+            var t = new Table("@created", "!status", "deleted", "*file");
+            foreach (var g in list.Take(ShortLivedMax).OrderBy(g => g.Created))
+            {
+                var f = c.F(g.Path, false);
+                t.Add(Log.T(g.Created), f.Status, Log.T(g.Deleted), f.Path);   // "deleted <time>": a labeled column
+                c.Event(g.Created, "USN", g.Path, $"deleted {Log.T(g.Deleted)} (change journal)", noHash: true);
             }
             t.WriteTo(c.Out);
         }
@@ -241,7 +297,7 @@ namespace Spor.Modules
         /// <summary>A file time with all 7 fraction digits ("2026-10-27 09:22:42.0000000"), whatever the PC's culture.</summary>
         static string Exact(DateTime t) => t.ToString("yyyy-MM-dd HH:mm:ss.fffffff", CultureInfo.InvariantCulture);
 
-        void Scan(string drive, List<(DateTime, int, string, string, DateTime, DateTime, List<string>)> found)
+        void Scan(string drive, List<(DateTime, int, string, string, DateTime, DateTime, List<string>)> found, List<(DateTime, DateTime, string)> gone)
         {
             using (var vol = CreateFile(@"\\.\" + drive, 0x80000000, FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero, FileMode.Open, 0, IntPtr.Zero))
             {
@@ -258,6 +314,8 @@ namespace Spor.Modules
                 // NTFS gives it the old creation time. Safe-save (write temp, rename over the original) does this all the time.
                 var vacated = new Dictionary<string, List<DateTime>>(StringComparer.OrdinalIgnoreCase);   // "parent|name" -> times
                 var named = new Dictionary<long, List<(DateTime T, string Key)>>();                       // file ID -> (create / rename-to time, "parent|name")
+                var dirs = new Dictionary<long, (long Parent, string Name)>();                            // folder ID -> parent and name (deleted folders too)
+                var died = new Dictionary<long, (DateTime T, long Parent, string Name)>();                // file ID -> deleted, and its name then
                 DateTime? earliest = null; long records = 0;
                 var req = new byte[40];   // READ_USN_JOURNAL_DATA_V0
                 var buf = new byte[1 << 20];
@@ -280,11 +338,14 @@ namespace Spor.Modules
                             var ts = DateTime.FromFileTimeUtc(BitConverter.ToInt64(buf, o + 32));
                             uint reason = BitConverter.ToUInt32(buf, o + 40), attr = BitConverter.ToUInt32(buf, o + 52);
                             int nl = BitConverter.ToUInt16(buf, o + 56), no = BitConverter.ToUInt16(buf, o + 58);
-                            var key = parent + "|" + (o + no + nl <= n ? Encoding.Unicode.GetString(buf, o + no, nl) : "");
+                            var name = o + no + nl <= n ? Encoding.Unicode.GetString(buf, o + no, nl) : "";
+                            var key = parent + "|" + name;
                             records++;
                             if (earliest == null || ts < earliest) earliest = ts;
+                            if ((attr & 0x10) != 0 && name.Length > 0) dirs[id] = (parent, name);   // a folder: its name for paths of deleted files
                             if ((attr & 0x10) == 0 && ts >= c.Since.AddMinutes(-1))   // not a directory
                             {
+                                if ((reason & USN_REASON_FILE_DELETE) != 0) died[id] = (ts, parent, name);   // the name it had last (a rename before)
                                 if ((reason & USN_REASON_BASIC_INFO_CHANGE) != 0 && (!infoChange.TryGetValue(id, out var x) || ts > x)) infoChange[id] = ts;
                                 if ((reason & USN_REASON_FILE_CREATE) != 0 && (!created.TryGetValue(id, out var y) || ts < y)) created[id] = ts;
                                 if ((reason & (USN_REASON_FILE_DELETE | USN_REASON_RENAME_OLD)) != 0)
@@ -299,6 +360,22 @@ namespace Spor.Modules
                     usn = next;
                 }
                 c.Out.Comment($"{drive} change journal: {records} records{(earliest.HasValue ? " back to " + Log.T(earliest) : "")}, {infoChange.Count} files with changed timestamps");
+                // created and deleted again in the window: the folder from the volume, or from the journal's folder records when it is gone too
+                var folders = new Dictionary<long, string>();
+                string Folder(long id, int depth)
+                {
+                    if (folders.TryGetValue(id, out var p)) return p;
+                    p = PathOf(vol, id);
+                    if (p == null && depth < 64 && dirs.TryGetValue(id, out var dd) && Folder(dd.Parent, depth + 1) is string up) p = up.TrimEnd('\\') + "\\" + dd.Name;
+                    return folders[id] = p;
+                }
+                foreach (var kv in died)
+                {
+                    if (!created.TryGetValue(kv.Key, out var b) || b > kv.Value.T || !ShortLivedName(kv.Value.Name)) continue;
+                    var dir = Folder(kv.Value.Parent, 0);
+                    var path = dir == null ? null : dir.TrimEnd('\\') + "\\" + kv.Value.Name;
+                    if (ShortLived(path)) gone.Add((b, kv.Value.T, path));
+                }
                 bool Tunneled(long id) => named.TryGetValue(id, out var l) && l.Any(x => vacated.TryGetValue(x.Key, out var v) && v.Any(t => t <= x.T.AddSeconds(1) && t >= x.T.AddSeconds(-16)));
 
                 foreach (var kv in infoChange)

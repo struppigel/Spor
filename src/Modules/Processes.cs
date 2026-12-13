@@ -32,7 +32,7 @@ namespace Spor.Modules
         /// <summary>Chromium-based browsers, which start an extension's native-messaging host through cmd.exe.</summary>
         static readonly Regex Browser = new Regex(@"\\(chrome|msedge|brave|vivaldi|opera|chromium)\.exe$", Util.RX);
         static readonly Regex NativeMessaging = new Regex(
-            @"^/d /s /c """"([a-z]:\\[^""]+\.exe)"" chrome-extension://[a-p]{32}/( --parent-window=\d+)?"" < \\\\\.\\pipe\\chrome\.nativeMessaging\.in\.[0-9a-f]+ > \\\\\.\\pipe\\chrome\.nativeMessaging\.out\.[0-9a-f]+$",
+            @"^/d /s /c """"([a-z]:[\\/][^""]+\.exe)"" chrome-extension://[a-p]{32}/( --parent-window=\d+)?"" < \\\\\.\\pipe\\chrome\.nativeMessaging\.in\.[0-9a-f]+ > \\\\\.\\pipe\\chrome\.nativeMessaging\.out\.[0-9a-f]+$",
             Util.RX);
 
         /// <summary>
@@ -43,7 +43,8 @@ namespace Spor.Modules
         {
             if (program == null || !program.EndsWith(@"\cmd.exe", StringComparison.OrdinalIgnoreCase)) return null;
             var m = NativeMessaging.Match(Cmd.Args(Util.Clip(commandLine)).Trim());
-            return m.Success ? m.Groups[1].Value : null;
+            // Chrome writes the host's path as its manifest has it: "C:/Users/x/.../wenativehost.exe" (Free Download Manager)
+            return m.Success ? m.Groups[1].Value.Replace('/', '\\') : null;
         }
 
         static readonly Regex ElectronChild = new Regex(@"\s--type=(renderer|gpu-process|utility|crashpad-handler|broker)\b", Util.RX);
@@ -102,8 +103,10 @@ namespace Spor.Modules
                 var extra = new List<string>();   // flags besides the name flags (Rules.Flags), which the timeline adds itself
                 if (chain.Any(a => a.Proc != null && Rules.ProxyExec(a.Proc.Path ?? a.Proc.Name, a.Proc.CommandLine, path))) extra.Add("!proxy-exec");
                 if (Names.RenamedDetail(c, path) != null) extra.Add(Names.RenamedFlag);
-                // not cmd /c "<a program validly signed by a well-known publisher>" (Lenovo's LSB.exe updater)
+                // not cmd /c "<a program validly signed by a well-known publisher>" (Lenovo's LSB.exe updater), not the cmd.exe a browser
+                // starts an extension's native-messaging host with (its exact shape; the host is a process of its own)
                 if ((Rules.Lol.IsMatch(path) || Rules.Interpreter.IsMatch(path)) && Rules.ArgsRunCode(Cmd.Args(p.CommandLine))
+                    && NativeMessagingHost(path, p.CommandLine) == null
                     && !(Util.Leaf(path).Equals("cmd.exe", StringComparison.OrdinalIgnoreCase)
                          && Rules.CmdStarts(Cmd.Args(p.CommandLine)) is string started && c.ByTrustedSigner(started))) extra.Add("!suspicious");
                 if (Rules.HeadlessDebug(path, p.CommandLine) && !extra.Contains("!suspicious")) extra.Add("!suspicious");   // a browser run by another program

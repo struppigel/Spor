@@ -17,7 +17,7 @@ This describes how `Spor.txt` is built. It is meant for helpers who want to know
 The timeline sources are:
 
 * runs: `PF` Prefetch, `PCA`, `UA` UserAssist, `BAM`, `MPL` Defender cloud lookup, `SRU` SRUM
-* files: `AM` Amcache, `SC` ShimCache, `NEW` created, `STP` timestamps set, `DL` downloaded, `OPN` opened, `JMP` opened with a program (jump list), `DLG` chosen in an Open/Save dialog, `BAG` folder browsed in Explorer (ShellBags), `ISO` mounted, `ARC` archive tool, `DRP` drop folder (a loader project folder the DROP FOLDERS sweep found; time = the folder was created), `PAT` app code changed (PATCHED APPS: Discord's `index.js` or an Electron app's `app.asar`; time = the file was modified)
+* files: `AM` Amcache, `SC` ShimCache, `NEW` created, `STP` timestamps set, `USN` created and deleted again (change journal; time = created), `DL` downloaded, `OPN` opened, `JMP` opened with a program (jump list), `DLG` chosen in an Open/Save dialog, `BAG` folder browsed in Explorer (ShellBags), `ISO` mounted, `ARC` archive tool, `DRP` drop folder (a loader project folder the DROP FOLDERS sweep found; time = the folder was created), `PAT` app code changed (PATCHED APPS: Discord's `index.js` or an Electron app's `app.asar`; time = the file was modified)
 * software: `INS` installed, updated or removed
 * persistence: `AUT` Run key, TypeLib or PowerShell profile, `SVC` service, `TSK` task, `STA` Startup folder, `DRV` driver
 * security: `DEF` Defender, `LOG` log cleared, `USR` accounts
@@ -57,6 +57,9 @@ Every line is one of these:
 The section titles are `SUMMARY`, `TIMELINE`, `PREFETCH`, `AMCACHE`, `EXECUTION EVIDENCE`, `NEW FILES`, `TIMESTOMPING`, `DOWNLOADS AND OPENED FILES`, `SOFTWARE`, `PERSISTENCE`, `RUNNING PROCESSES`, `DEFENDER`, `CLICKFIX`, `REMOTE ACCESS`, `NETWORK`, `ACCOUNTS`, `DROP FOLDERS`, `PATCHED APPS`, `USB DRIVES`, `FILES`, `AMCACHE FILES` and `LEGEND`.
 The LEGEND has no item lines, skip it by its title.
 
+Since Spor 0.20.0 a password in a URL is never written: anywhere in the log, `scheme://user:password@host` is `scheme://user:***@host`
+(history lines, command lines and arguments are otherwise quoted as they are).
+
 ## Item lines
 
 An item line has these parts in this order. Every part is left out if it is empty.
@@ -67,7 +70,7 @@ time [tags] item => target [status], details <==== flags
 
 1. time as `yyyy-MM-dd HH:mm:ss` in UTC, always with `-`, `:` and the Gregorian calendar, whatever the PC's language
 2. tags in brackets, e.g. `[PF PCA BAM]`, `[run]`, `[4720]`. A line can have several, each in its own brackets: `[task] [106]` (a Task Scheduler event), `[strup] [7-Zip]`, `[anna] [Brave]` (the user, on a PC with several users)
-3. the item: a path, command, account or event text. Event texts can contain ` => ` themselves, e.g. `Defender action taken: NAME => action A` (also `Defender detected:` and `Defender action FAILED:`, the last with `!not-removed`; the detected files are on `file:` sub-lines) or `C:\folder\ => 14 new files` (the names on `files:` sub-lines)
+3. the item: a path, command, account or event text. Event texts can contain ` => ` themselves, e.g. `Defender action taken: NAME => action A` (also `Defender detected:` and `Defender action FAILED:`, the last with `!not-removed`; the detected files are on `file:` sub-lines; since Spor 0.20.0 a detection only MPLog has is a SUMMARY line `Defender detected: NAME => MPLog only, ...` the same way) or `C:\folder\ => 14 new files` (the names on `files:` sub-lines)
 4. `=> target` if the line has one, e.g. the program of a persistence entry or the hash in FILES
 5. ` [status]` after the target, or after the item if there is no target
 6. details after ` => ` (or after `, ` if there is a target), separated by `; `. Labeled details are written as `name value`, e.g. `first seen 2026-11-01 10:00:00; sent 5242880 bytes`
@@ -165,6 +168,8 @@ Spor 0.16.0: a flag that stands for several cases (`!deceptive-name`, `!poses-as
 | PATCHED APPS, TIMELINE `[PAT]` (SUMMARY: `program:` only) | `    program: path [status]` / `    folder: path\` / `    module: path [status]` | The app's program (its biggest `.exe`; also in FILES, so a program whose resource was edited shows `!invalid-signature`), the `resources\app` folder, and the new `.node` files (at most 10, then `+N more`). |
 | TIMELINE, SUMMARY                    | `    shimcache: file modified T (before it was created: a copy keeps the original's time)` | The ShimCache time of a copied file that another source saw (see the timeline sources above). |
 | SUMMARY `DLL side-loading`           | `    dll: path [status] => details` | Spor 0.8.1: each DLL the program side-loads. |
+| TIMELINE `NEW`, SUMMARY               | `    command: line N: text` | Spor 0.20.0: a new script that downloads or runs code (`!suspicious`): its first two such lines, cut at 200 characters. |
+| TIMELINE `SRU`, SUMMARY               | `    near: time [NEW] path` | Spor 0.20.0: a download tool's first SRUM record whose hour holds a new script or program in a drop location (`!suspicious`), at most 5. |
 | SUMMARY `PowerShell history`         | `    command: text` | Spor 0.8.1: up to 5 of the history's suspicious commands (0.12.0: each text once). |
 | CLICKFIX PowerShell history          | `    also: lines 31, 39, 57` | Spor 0.12.0: the same command was typed again on these lines; the history line is listed once per part (suspicious, last). |
 | PERSISTENCE "Reset and setup hooks"  | `    phase: name`, `    script: path`, `    command: text`, `    decoded: text`, `    key: registry key`, `    why: reasons` | Spor 0.9.0: a ResetConfig.xml's Run phases and the scripts they run; what a script, task copy or answer file runs (up to 5); an `-EncodedCommand` decoded; the keys a `.reg` file writes; why the hook is `!reset-hook`. |

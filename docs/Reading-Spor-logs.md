@@ -113,6 +113,7 @@ Not every source means that a file ran. A file that Windows only *recorded* is n
 | `SC` | ShimCache | the file **existed**. The time is the file's modification time, not when it ran or arrived: a copied file keeps its old time. No proof of execution on Windows 10 and 11. |
 | `NEW` | file system | file **created**, with the download URL from Zone.Identifier if there is one |
 | `STP` | change journal, NTFS times | **timestamps were set**, maybe faked |
+| `USN` | change journal | a program or script **created and deleted again** (time = created). A ClickFix payload often deletes itself. |
 | `DL` | browser history | **downloaded**, with the URL and the page it came from |
 | `OPN` | Recent folder, WebCache | **opened** in Explorer |
 | `ISO` | VHDMP log | disk image (ISO, IMG, VHD) **mounted** |
@@ -183,7 +184,7 @@ When a copied file was seen by another source too, there is no `[SC]` line at th
 | `!hidden-vm` | persistence starts QEMU, VirtualBox or VMware headless from outside Program Files | High |
 | `!defender-tampered` (hidden exclusions) | Defender exclusions hidden from administrators by policy | Medium: rare on home PCs, ask whether the PC is managed |
 | `!defender-tampered` (application control policy) | a WDAC policy file (`SiPolicy.p7b`) new or hidden: it can stop security software from loading | High |
-| `!unsigned`, `!suspicious-driver` (unsigned, outside the driver folders) | auto-start service or task program without a valid signature (`!unsigned`); a driver without one, or loaded from an unusual folder (`!suspicious-driver`) | High for drivers (rootkits). A well-known publisher's validly signed driver outside the driver folders (anti-cheat, VPN) has no SUMMARY line since 0.8.1. |
+| `!unsigned`, `!suspicious-driver` (unsigned, outside the driver folders) | auto-start service or task program without a valid signature, or (since 0.20.0) one in a drop location Spor could not open because it is locked (`!unsigned`, why: says so); a driver without one, or loaded from an unusual folder (`!suspicious-driver`) | High for drivers (rootkits). A well-known publisher's validly signed driver outside the driver folders (anti-cheat, VPN) has no SUMMARY line since 0.8.1. |
 | `!from-web` | a Store or MSIX app was installed from a web page (App Installer link) | High, this is a known way to deliver malware. Check the source URL and the signer. |
 | `!deceptive-name` (log syntax in the name) | the path contains ` => ` or text like `[gone]` | High, the name was made to mislead someone who reads the log |
 | `!motw-removed` | a new program, script or shortcut has a Zone.Identifier with zone 0-2 and no URL | High. Browsers write zone 3 with a URL; a dropper wrote the low zone to turn off SmartScreen and the download warning. |

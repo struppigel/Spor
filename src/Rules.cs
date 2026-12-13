@@ -229,6 +229,9 @@ namespace Spor
             "sihost.exe", "taskhostw.exe", "ShellHost.exe", "dllhost.exe", "ctfmon.exe", "fontdrvhost.exe", "dwm.exe", "spoolsv.exe",
             "WmiPrvSE.exe", "audiodg.exe", "lsaiso.exe", "SearchIndexer.exe", "SearchHost.exe", "StartMenuExperienceHost.exe",
             "ShellExperienceHost.exe", "TextInputHost.exe", "SgrmBroker.exe", "SecurityHealthService.exe", "explorer.exe", "userinit.exe",
+            // the kernel's name on a program (lively-sky: a game cheat's ntoskrnl.exe on the Desktop), SmartScreen (not conhost.exe:
+            // other programs ship one)
+            "ntoskrnl.exe", "smartscreen.exe",
         };
 
         /// <summary>Where Windows keeps those programs (also in Windows.old and an offline Windows on another drive).</summary>
@@ -747,6 +750,13 @@ namespace Spor
         /// <summary>Where Windows keeps drivers: a driver elsewhere gets !outside-driver-folders.</summary>
         public static readonly Regex DriverFolder = new Regex(@"^[a-z]:\\windows\\(system32|syswow64)\\(drivers|driverstore)\\", O);
 
+        /// <summary>
+        /// Defender's own scan driver, a new MpKsl&lt;hex&gt;.sys with each definition update and gone after the next (fierce-frame): a gone
+        /// file has no signature to check, so the folder (only SYSTEM writes it) and the name decide.
+        /// </summary>
+        public static readonly Regex DefenderDriver = new Regex(
+            @"^[a-z]:\\programdata\\microsoft\\windows defender\\definition updates\\[^\\]+\\mpksl[0-9a-f]+\.sys$", O);
+
         /// <summary>A script interpreter where none is installed is a script runtime used as a loader: !runtime-loader with this reason.</summary>
         public const string InterpreterOutsideFlag = Correlate.RuntimeFlag;
         public const string InterpreterOutsideReason =
@@ -860,13 +870,27 @@ namespace Spor
         /// <summary>Code an injected accessory loads from its malware's folder (a fake Python's library zip, a DLL).</summary>
         static readonly Regex InjectedCode = new Regex(@"\.(DLL|PYD|PYC|PY|PYW|ZIP|NODE|JS)$", O);
 
+        /// <summary>Scripts an accessory runs for its malware: cmd, PowerShell and Windows Script Host files, HTML applications.</summary>
+        static readonly Regex AccessoryScript = new Regex(@"\.(BAT|CMD|PS1|PSM1|VBS|VBE|JSE|WSF|HTA)$", O);
+
         /// <summary>
-        /// (pure) A file a Windows accessory's prefetch entry loaded that shows code injected into it: code (InjectedCode) outside
+        /// (pure) A script an accessory loaded from a drop location or a random-named folder: dllhost.exe as the COM elevation surrogate
+        /// (CMSTPLUA, a UAC bypass) runs a dropper's batch file elevated (retro-tile: AppData\Local\RVLTL3XHLZ91\HOST.BAT). Scripts
+        /// carry no signature: the place decides.
+        /// </summary>
+        public static bool InjectedScript(string loaded) =>
+            DrivePath.IsMatch(loaded ?? "") && !InTrustedLocation(loaded) && AccessoryScript.IsMatch(loaded)
+            && (DropLocation(loaded) || Names.RandomFolder(loaded));
+
+        /// <summary>
+        /// (pure) A file a Windows accessory's prefetch entry loaded that shows code injected into it: a script from a drop location or
+        /// a random-named folder (InjectedScript), or code (InjectedCode) outside
         /// Windows and Program Files, not validly signed (signedOk: false also for a file that is gone). For dllhost.exe a DLL only
         /// from a drop location: as COM surrogate it hosts shell extensions, some of them unsigned in AppData.
         /// </summary>
         public static bool InjectedFile(string program, string loaded, bool signedOk)
         {
+            if (InjectedScript(loaded)) return true;
             if (!DrivePath.IsMatch(loaded ?? "") || InTrustedLocation(loaded) || !InjectedCode.IsMatch(loaded) || signedOk) return false;
             bool dllhost = (program ?? "").EndsWith("DLLHOST.EXE", System.StringComparison.OrdinalIgnoreCase);
             return !dllhost || !loaded.EndsWith(".DLL", System.StringComparison.OrdinalIgnoreCase) || DropLocation(loaded);
@@ -926,7 +950,7 @@ namespace Spor
         {
             "!lolbin = Windows tool that malware likes to use (normal on many PCs)",
             "!deceptive-name = a name made to mislead (why: says which): a right-to-left override character (shown as <RLO>), an invisible character (shown as <U+XXXX>: anywhere one never used in names, on USB drives any, also a no-break space), a name ending in a dot or space, a double extension (invoice.pdf.exe), a folder named like a file (x.exe\\evil.dll), or \" => \" or a status in brackets made to look like log text",
-            "!unsigned = program of an auto-start service or scheduled task outside trusted locations, without a valid signature (a driver: !suspicious-driver)",
+            "!unsigned = program of an auto-start service or scheduled task outside trusted locations, without a valid signature, or locked so Spor could not check one in a drop location (a driver: !suspicious-driver)",
             "!vulnerable-driver = a signed kernel driver known to be vulnerable (BYOVD: kdmapper, Defender killers); also installed by some tools (MSI Afterburner)",
             "!suspicious-driver = a driver that does not look like a real one (why: says which): without a valid signature, loaded from outside System32\\drivers and the DriverStore (not one of a well-known publisher in its install folder), or with a random-looking file name (ksllxnqs.sys)",
             "!remote-access = context: remote access tool, its logs or configuration, camera or microphone in use, a remote access host in the DNS cache",
@@ -954,7 +978,7 @@ namespace Spor
             "!invalid-signature = file changed after signing or with a revoked certificate (why: says which): a patched or infected signed file, or a certificate the CA withdrew (stolen or abused); checked online, or with cached revocation lists when the PC is offline",
             "!known-bad-signer = signed by a certificate only malware uses (resources/badsigners.txt; why: says what it signed), whatever the signature's status; such a file is never hidden as trusted",
             "!patched-app = Discord's index.js holds more than its one core.asar line (a known client mod's one loader line is listed without the flag), or an Electron app's app.asar does not match the program's ASAR integrity resource or shows two signs of a change after install: stealers patch apps so the theft survives their removal",
-            "!suspicious = command that downloads or runs code",
+            "!suspicious = command that downloads or runs code (Run dialog, address bar, PowerShell history, a new script's lines), or a ClickFix chain: a bare cmd / powershell from the Run dialog followed by a new script or a download tool",
             "!webdav-payload = program or script in the WebDAV client cache or run from a WebDAV share (ClickFix with net use, rundll32 or regsvr32)",
             "!kept-despite-warning = the browser warned, the user kept the file",
             "!defender-tampered = Defender weakened (the line says how): protection turned off, an exclusion added or changed, exclusions hidden from administrators (HideExclusionsFromLocalAdmins), or a Code Integrity policy (System32\\CodeIntegrity\\SiPolicy.p7b) created or changed in the time window, or hidden, which can stop security software from loading (WDAC abuse)",
@@ -970,7 +994,7 @@ namespace Spor
             "!padded = new file inflated with one repeated byte against scanner and sandbox size limits: a program (its overlay) or data next to a new program",
             "!runtime-loader = a script runtime (Python/Ren'Py, AutoIt, Node.js, Electron unless signed by a well-known publisher, Java, Lua) used as a loader: a new launcher with loader signs in its folder (padded or encrypted random-named data, a hidden file next to its scripts, a program it started, or a !motw-removed file near a run), or an interpreter in a Windows folder or a drop location without an uninstaller, started by persistence or running (why: says so)",
             "!known-malware = matches a pattern of a known malware family (Autodetect, resources/autodetect.txt); the line names the family",
-            "!injection-host = Windows accessory (calc, charmap, dllhost) that loaded unsigned code from outside Windows and Program Files (Prefetch) or runs with arguments it never takes: malware injected into it",
+            "!injection-host = Windows accessory (calc, charmap, dllhost) that loaded unsigned code from outside Windows and Program Files, or a script from a drop location or a random-named folder (Prefetch) or runs with arguments it never takes: malware injected into it",
             "!renamed-program = hint: a signed program under a random-looking or lure name that is not its original name (in SUMMARY only with a strong flag nearby)",
             "!abused-tld = hint: downloaded from a host under a cheap TLD malware campaigns favour (.lol, .top, .xyz, ...; in SUMMARY only with a strong flag nearby)",
             "!renamed-persisted = persistence starts a signed program under another name than its original, in a random-looking folder of a user profile or ProgramData (a loader's signed decoy)",

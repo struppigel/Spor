@@ -25,6 +25,17 @@ namespace Spor.Modules
         static Regex ScriptNoise => Whitelist.ScriptNoise;   // resources/whitelist.txt
         static readonly Regex Archive = new Regex(@"\.(zip|rar|7z|cab|iso|img|vhd|vhdx|tar|gz|tgz|ace|arj|z)$", Util.RX);
         static HashSet<string> SkipDirs => Whitelist.SkipDirs;   // resources/whitelist.txt
+
+        /// <summary>
+        /// A folder NEW FILES does not enter: a skip-dir name (whitelist.txt); "Packages" only as Util.StoreSkip has it (the Store apps'
+        /// own folders in AppData\Local\Packages, other Packages folders), so a folder malware made in there is read.
+        /// </summary>
+        static bool SkipDir(string folder)
+        {
+            var name = Util.Leaf(folder);
+            bool store = SkipDirs.Contains("Packages") && Util.StoreSkip(folder);
+            return store || (SkipDirs.Contains(name) && !name.Equals("Packages", StringComparison.OrdinalIgnoreCase));
+        }
         static Regex Breadcrumb => Whitelist.Breadcrumb;   // resources/whitelist.txt
 
         /// <summary>A new file of one folder, with its Zone.Identifier.</summary>
@@ -36,7 +47,80 @@ namespace Spor.Modules
             public bool Padded;   // hashing it would read hundreds of MB of padding
             public readonly List<string> Flags = new List<string>();     // besides the name flags (Rules.Flags), which the timeline adds itself
             public readonly List<string> Details = new List<string>();   // after the origin
+            public readonly List<(string Key, string Value)> More = new List<(string Key, string Value)>();   // sub-lines after the URLs
         }
+
+        /// <summary>New scripts read for their content (ScriptHits): up to this size.</summary>
+        internal const long ScriptReadMax = 256 * 1024;
+
+        /// <summary>The scripts read for their content: cmd, PowerShell, Windows Script Host and HTML applications (what ClickFix drops).</summary>
+        internal static readonly Regex ContentTypes = new Regex(@"\.(ps1|psm1|bat|cmd|vbs|vbe|js|jse|wsf|hta)$", Util.RX);
+
+        /// <summary>A file at most one folder below a Temp folder (an installer unpacks its scripts deeper: Temp\chocolatey\pkg\tools\).</summary>
+        static readonly Regex ShallowTemp = new Regex(@"\\(temp|tmp)\\([^\\]+\\)?[^\\]+$", Util.RX);
+        static readonly Regex InTemp = new Regex(@"\\(temp|tmp)\\", Util.RX);
+
+        /// <summary>(pure) Not deeper than one folder below a Temp folder (ShallowTemp); a path outside Temp is not.</summary>
+        internal static bool NotDeepInTemp(string path) => !InTemp.IsMatch(path ?? "") || ShallowTemp.IsMatch(path ?? "");
+
+        /// <summary>(pure) A comment line of the script's language (a command there does not run); a line of other text is code.</summary>
+        internal static bool CommentLine(string ext, string line)
+        {
+            var s = (line ?? "").TrimStart();
+            switch ((ext ?? "").TrimStart('.').ToLowerInvariant())
+            {
+                case "ps1": case "psm1": return s.StartsWith("#");
+                case "bat": case "cmd": return Regex.IsMatch(s, @"^(@?rem(\s|$)|::)", Util.RX);
+                case "vbs": case "vbe": return s.StartsWith("'") || Regex.IsMatch(s, @"^rem(\s|$)", Util.RX);
+                case "js": case "jse": return s.StartsWith("//");
+                default: return false;
+            }
+        }
+
+        /// <summary>
+        /// (pure) The 0-based indexes of a script's lines that download or run code (ClickFix.HistorySuspicious: Rules.PsSus without
+        /// the fetch-only curl / iwr). Comment lines of its language (ext) are skipped. A ClickFix command drops such a script
+        /// (Temp\Z308.ps1 in retro-tile).
+        /// </summary>
+        internal static List<int> ScriptHits(IList<string> lines, string ext = ".ps1")
+        {
+            var hits = new List<int>();
+            for (int i = 0; i < lines.Count; i++)
+                if (!CommentLine(ext, lines[i]) && ClickFix.HistorySuspicious(lines[i])) hits.Add(i);
+            return hits;
+        }
+
+        /// <summary>
+        /// (pure) A new script whose content is read: cmd, PowerShell, WSH or HTA (ContentTypes), at most ScriptReadMax bytes, in a drop
+        /// location or a random-named folder; in Temp at most one folder down (installers and package managers unpack theirs deeper).
+        /// </summary>
+        internal static bool ReadsContent(string path, long length)
+        {
+            path = path ?? "";
+            if (!ContentTypes.IsMatch(path) || length > ScriptReadMax) return false;
+            if (!Rules.DropLocation(path) && !Names.RandomFolder(path)) return false;
+            return NotDeepInTemp(path);
+        }
+
+        /// <summary>
+        /// A new script that downloads or runs code: !suspicious, its first two such lines on command: sub-lines, and every such line
+        /// for Autodetect (known families' commands).
+        /// </summary>
+        void ScriptContent(NewFile f)
+        {
+            List<string> lines;
+            try { lines = Util.AllLines(f.F.FullName); } catch { return; }
+            var hits = ScriptHits(lines, f.F.Extension);
+            if (hits.Count == 0) return;
+            f.Flags.Add("!suspicious");
+            f.Details.Add(Util.Plural(hits.Count, "line downloads or runs code", "lines download or run code"));
+            foreach (var i in hits.Take(2)) f.More.Add(("command", ShownLine(lines, i)));
+            foreach (var i in hits)
+                c.Observe("cmd", lines[i], f.F.CreationTimeUtc, $"script {f.F.FullName} {ShownLine(lines, i)}");
+        }
+
+        /// <summary>(pure) A script line as the log shows it: "line N: text", cut at 200 characters (a Base64 line can be 100 KB).</summary>
+        internal static string ShownLine(IList<string> lines, int i) => $"line {i + 1}: {Rules.Fix(Util.Cut(Util.Clip(lines[i]), 200))}";
 
         /// <summary>
         /// Signed programs in a drop-location folder with new files, and the unsigned DLLs next to them they import (Sideload).
@@ -175,7 +259,7 @@ namespace Spor.Modules
                     {
                         if ((it.Attributes & FileAttributes.Directory) != 0)
                         {
-                            if ((it.Attributes & FileAttributes.ReparsePoint) == 0 && depth < (shallow.Contains(root) ? 2 : 7) && !(Rules.Whitelist && SkipDirs.Contains(it.Name))) st.Push((it.FullName, depth + 1));
+                            if ((it.Attributes & FileAttributes.ReparsePoint) == 0 && depth < (shallow.Contains(root) ? 2 : 7) && !(Rules.Whitelist && SkipDir(it.FullName))) st.Push((it.FullName, depth + 1));
                             continue;
                         }
                         nfiles++;
@@ -237,6 +321,8 @@ namespace Spor.Modules
                 var all = g.OrderBy(f => f.F.CreationTimeUtc).Select(f => new NewFile { F = f.F, Zone = Ads.Origin(f.F.FullName) }).ToList();
                 foreach (var f in all)
                     if (Rules.MotwRemoved(f.F.FullName, f.Zone)) f.Flags.Add("!motw-removed");
+                foreach (var f in all.Where(f => ReadsContent(f.F.FullName, f.F.Length)))   // cloud placeholders are left out above
+                    ScriptContent(f);
                 if (Rules.DropLocation(g.Key + @"\x")) SideLoading(g.Key, all);
                 foreach (var f in all)
                     if (Names.RenamedDetail(c, f.F.FullName) is string renamed) { f.Flags.Add(Names.RenamedFlag); f.Details.Add(renamed); }
@@ -266,9 +352,9 @@ namespace Spor.Modules
                 foreach (var f in flagged.Concat(single))
                 {
                     if (f.HasUrl) withUrl++;
-                    var urls = f.Zone?.Urls;
+                    var more = (f.Zone?.Urls ?? new List<(string Key, string Value)>()).Concat(f.More).ToList();
                     c.Event(f.F.CreationTimeUtc, "NEW", f.F.FullName, Details(f), f.Flags.Count > 0 ? f.Flags : null, noHash: f.Padded,
-                            more: urls != null && urls.Count > 0 ? urls : null);
+                            more: more.Count > 0 ? more : null);
                 }
                 var others = rest.Except(single).ToList();
                 if (others.Count > 0)

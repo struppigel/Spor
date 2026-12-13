@@ -79,6 +79,54 @@ namespace Spor.Modules
         /// (pure) Why a TypeLib value is a hijack (empty: none): a "script:" moniker, a URL or network path, a script as the
         /// library, a per-user entry that overrides the machine's with another file.
         /// </summary>
+        /// <summary>Installs of one service with this many different file names in one folder are folded (FoldRenamedInstalls).</summary>
+        internal const int RenamedInstallsMin = 3;
+
+        /// <summary>
+        /// (pure) For each service install (oldest first: name, program): whether it is listed, and for the listed one of a fold how many
+        /// others it stands for and the index of the first. A service installed at least RenamedInstallsMin times with different file
+        /// names in one folder (the CPUID SDK's cpuz160 driver: a random .sys name in ProgramData\CPUID Software\sdk each time, 92 SUMMARY
+        /// lines in silken-fawn, 298 in serene-vine) is one line: its newest install, which is the file there now.
+        /// </summary>
+        internal static List<(bool Shown, int Others, int First)> FoldRenamedInstalls(IList<(string Name, string Program)> installs)
+        {
+            var res = Enumerable.Range(0, installs.Count).Select(i => (Shown: true, Others: 0, First: i)).ToList();
+            var groups = Enumerable.Range(0, installs.Count)
+                .Where(i => Rules.DrivePath.IsMatch(installs[i].Program ?? "") && !string.IsNullOrEmpty(installs[i].Name))
+                .GroupBy(i => installs[i].Name + "|" + Util.Folder(installs[i].Program), Util.IC);
+            foreach (var g in groups)
+            {
+                var idx = g.ToList();
+                if (idx.Select(i => Util.Leaf(installs[i].Program)).Distinct(Util.IC).Count() < RenamedInstallsMin) continue;
+                foreach (var i in idx) res[i] = (false, 0, idx[0]);
+                res[idx[idx.Count - 1]] = (true, idx.Count - 1, idx[0]);
+            }
+            return res;
+        }
+
+        /// <summary>(pure) The why: of a TypeLib target: the key and the reasons, or with several keys the first and how many more.</summary>
+        internal static string TypeLibWhy(IList<string> keys, IEnumerable<string> reasons)
+        {
+            var why = string.Join("; ", reasons);
+            if (keys == null || keys.Count == 0) return "TypeLib: " + why;
+            return $"TypeLib {Rules.Fix(keys[0])}" + (keys.Count > 1 ? $" and {keys.Count - 1} more" : "") + ": " + why;
+        }
+
+        /// <summary>
+        /// A per-user TypeLib target that only replaces the machine's with the same vendor's file: validly signed by a well-known
+        /// publisher, and the machine's target gone (an older version) or signed by the same (Google's updater.exe per user and per
+        /// machine). Not an override worth a flag.
+        /// </summary>
+        bool SameVendorOverride(string machineValue, string userValue)
+        {
+            var u = TypeLibTarget((userValue ?? "").Trim().Trim('"'));
+            var m = TypeLibTarget((machineValue ?? "").Trim().Trim('"'));
+            if (!Rules.DrivePath.IsMatch(u) || !File.Exists(u) || !c.ByTrustedSigner(u)) return false;
+            if (!Rules.DrivePath.IsMatch(m) || !File.Exists(m)) return true;
+            string Signer(string p) => (Signature.Check(p).Signer ?? "").Replace(" (catalog)", "");
+            return c.SignedOk(m) && Signer(m).Equals(Signer(u), StringComparison.OrdinalIgnoreCase);
+        }
+
         internal static List<string> TypeLibReasons(string value, bool perUser, bool overridesMachine)
         {
             var r = new List<string>();
@@ -148,12 +196,17 @@ namespace Spor.Modules
                 try
                 {
                     Walk(h.Root, "HKU\\" + h.User, @"Software\Classes\TypeLib", (rel, key, v, when) =>
-                        rows.Add((when, key, v, TypeLibReasons(v, true, machine.TryGetValue(rel, out var m) && !m.Equals(v, StringComparison.OrdinalIgnoreCase)))));
+                        rows.Add((when, key, v, TypeLibReasons(v, true, machine.TryGetValue(rel, out var m) && !m.Equals(v, StringComparison.OrdinalIgnoreCase)
+                                                                         && !SameVendorOverride(m, v)))));
                 }
                 catch (Exception e) { c.Err.Add("TypeLib " + h.User + ": " + e.Message); }
             // per-user entries without a reason: listed when written in the time window, else counted
             int older = rows.Count(r => r.Why.Count == 0 && !(r.T >= c.Since));
             if (older > 0) c.Out.Comment($"{Util.Plural(older, "per-user TypeLib entry", "per-user TypeLib entries")} without a reason, older than the time window, not listed (per-user apps register their own)");
+            // the reason on the target's lines: once per target and reason, with how many keys point to it (warm-codec: 22 keys of
+            // Google's updater.exe gave each of its lines 22 why: lines)
+            var keysOf = rows.Where(r => r.Why.Count > 0).GroupBy(r => TypeLibTarget(r.Value) + "|" + string.Join("; ", r.Why), Util.IC)
+                             .ToDictionary(g => g.Key, g => g.Select(r => r.Key).ToList(), Util.IC);
             foreach (var r in rows.Where(r => r.Why.Count > 0 || r.T >= c.Since).OrderBy(r => r.T))
             {
                 var target = TypeLibTarget(r.Value);
@@ -171,7 +224,12 @@ namespace Spor.Modules
                 c.Event(r.T, "AUT", null, text: $"TypeLib {Rules.Fix(r.Key)} changed: {Util.Clip(Rules.Fix(target), 120)}", flags: fl.Count > 0 ? fl : null);
                 if (fl.Count > 0)
                 {
-                    if (file) { c.MarkPath(target, TypeLibFlag); Why.Add(target, TypeLibFlag, $"TypeLib {Rules.Fix(r.Key)}: {string.Join("; ", r.Why)}"); }
+                    if (file)
+                    {
+                        c.MarkPath(target, TypeLibFlag);
+                        var keys = keysOf[target + "|" + string.Join("; ", r.Why)];
+                        Why.Add(target, TypeLibFlag, TypeLibWhy(keys, r.Why));
+                    }
                     c.Find(r.T, $"TypeLib {Rules.Fix(r.Key)} = {shown}", string.Join("; ", r.Why), fl);
                 }
             }
@@ -616,7 +674,7 @@ namespace Spor.Modules
         /// </summary>
         bool DriverFlag(string kind, string prog, List<string> fl)
         {
-            if (kind != "driver" || !Rules.DrivePath.IsMatch(prog ?? "") || Rules.DriverFolder.IsMatch(prog)) return false;
+            if (kind != "driver" || !Rules.DrivePath.IsMatch(prog ?? "") || Rules.DriverFolder.IsMatch(prog) || Rules.DefenderDriver.IsMatch(prog)) return false;
             if (!fl.Contains(Rules.SuspiciousDriverFlag)) fl.Add(Rules.SuspiciousDriverFlag);
             Why.Add(prog, Rules.SuspiciousDriverFlag, Rules.DriverOutside);
             // quiet only in an install folder (Program Files, ProgramData), with no other flag or reason (not a vulnerable or a
@@ -905,7 +963,8 @@ namespace Spor.Modules
                             var kind = (type & 0xF) != 0 ? "driver" : "service";   // 1 kernel driver, 2 file system driver, 8 recognizer; 0x10/0x20 services
                             bool quietDriver = DriverFlag(kind, prog, fl);
                             // before the row is written: the table and the SUMMARY show the same flags
-                            bool unsignedAuto = !Trusted(prog) && start <= 2 && Ctx.BadSig(pf.Status);
+                            bool unsignedAuto = !Trusted(prog) && start <= 2 && Ctx.Unverified(prog, pf.Status);
+                            if (unsignedAuto && Ctx.LockedDrop(prog, pf.Status)) Why.Add(prog, "!unsigned", Ctx.LockedReason(pf.Status));
                             if (unsignedAuto) Unsigned(kind, prog, fl);
                             // svchost-hosted: the DLL is what FRST lists and links; sub-line with its status (it is in FILES through ProgF)
                             var dllLine = cmd == dll ? Log.Item(pf.Path, pf.Status, null, Rules.FlagCol(fl)) : null;
@@ -928,10 +987,24 @@ namespace Spor.Modules
             c.Out.Sub("Services installed in the last " + c.Opt.Days + " days (System event 7045)" + (Rules.Whitelist ? ", except signed programs in trusted locations" : ""));
             var it = new Table("@time", "[kind", "account", "!status", "<flags", "*service", ">program");
             var installs = new Dictionary<string, (int Row, int More, DateTime? Last)>(StringComparer.OrdinalIgnoreCase);   // aggressive: repeats
-            foreach (var e in ev)
+            // one service installed again and again with a new file name in one folder: the newest install stands for them all
+            var fold = FoldRenamedInstalls(ev.Select(e => (Ev.P(e, 0), Cmd.Program(Ev.P(e, 1), c.WinDir))).ToList());
+            for (int i = 0; i < ev.Count; i++)
             {
+                var e = ev[i];
                 var t = e.TimeCreated?.ToUniversalTime();
                 var name = Ev.P(e, 0); var ip = Ev.P(e, 1); var acct = Ev.P(e, 4);
+                if (!fold[i].Shown)
+                {
+                    // Autodetect still sees each one
+                    var folded = $"service installed: {Rules.Fix(name)}: {Rules.Fix(ip)}";
+                    c.Observe("service", name, t, folded); c.Observe("cmd", ip, t, folded);
+                    var fp = Cmd.Program(ip, c.WinDir);
+                    if (Rules.DrivePath.IsMatch(fp)) c.Observe("path", fp, t);
+                    e.Dispose(); continue;
+                }
+                var firstT = fold[i].Others > 0 ? ev[fold[i].First].TimeCreated?.ToUniversalTime() : null;
+                var again = fold[i].Others > 0 ? $"+{fold[i].Others} more {(fold[i].Others == 1 ? "install" : "installs")} with other file names in this folder since {Log.T(firstT)}" : null;
                 var kind = Regex.IsMatch(Ev.P(e, 2) ?? "", "driver", Util.RX) ? "driver" : "service";
                 var pf = ProgF(ip, out var prog, out var fl, LoadsProgram);
                 var disp = Log.Item(pf.Path, pf.Status);
@@ -960,6 +1033,7 @@ namespace Spor.Modules
                     else installs[key] = (it.Count - 1, 0, t);
                 }
                 it.More("dll", dllLine);
+                it.More("installed again", again);
                 // what the service runs, when the program is not all of it (cmd.exe /c ..., a script host and its script)
                 var ipArgs = Cmd.Args(ip);
                 if (ipArgs.Length > 0) it.More("arguments", Rules.Fix(ipArgs));
@@ -968,7 +1042,8 @@ namespace Spor.Modules
                 else c.Event(t, "SVC", null, text: $"service {name} installed: {Util.Clip(Rules.Fix(ip), 120)}", flags: fl);
                 // a SUMMARY line only with a reason: a strong flag or a signature that does not hold ([gone] alone is none: a security
                 // product reinstalling its drivers again and again)
-                bool badSig = Ctx.BadSig(pf.Status) || (dllLine != null && Ctx.BadSig(dllLine));
+                bool badSig = Ctx.Unverified(prog, pf.Status) || (dllLine != null && Ctx.BadSig(dllLine));
+                if (badSig && Ctx.LockedDrop(prog, pf.Status)) Why.Add(prog, "!unsigned", Ctx.LockedReason(pf.Status));
                 if (!trusted && badSig) Unsigned(kind, prog, fl);
                 // evidence (a strong flag, a signature that does not hold) or, else, context: a service the whitelist does not hide was
                 // installed (a security product reinstalling its drivers is one line with "+N more times" in the SUMMARY)
@@ -977,7 +1052,7 @@ namespace Spor.Modules
                 // the svchost DLL's own strong flags (!disguised-pe) are the finding: the SUMMARY line names the DLL
                 if (dfl != null) baseFl = baseFl.Concat(Rules.Strong(dfl).Where(x => !baseFl.Contains(x))).ToList();
                 var sumFl =(Rules.Strong(baseFl).Count > 0) || (!trusted && badSig) ? baseFl : baseFl.Concat(new[] { "!new-service" }).ToList();
-                c.Find(t, $"service installed: {Rules.Fix(name)}: {disp}" + (dllLine != null ? ", dll " + dllLine : ""), null, sumFl);
+                c.Find(t, $"service installed: {Rules.Fix(name)}: {disp}" + (dllLine != null ? ", dll " + dllLine : ""), again, sumFl);
                 e.Dispose();
             }
             if (Aggr.Hide)
@@ -1106,7 +1181,12 @@ namespace Spor.Modules
                         taskFl.Add(FakeWindowsTaskFlag);
                         Why.Add(name, FakeWindowsTaskFlag, FakeWindowsTaskReason);
                     }
-                    if (acts.Any(a => a.Prog.Length > 0 && !Trusted(a.Prog) && Ctx.BadSig(a.Line)) && !taskFl.Contains("!unsigned")) taskFl.Add("!unsigned");
+                    if (acts.Any(a => a.Prog.Length > 0 && !Trusted(a.Prog) && Ctx.Unverified(a.Prog, a.Line)) && !taskFl.Contains("!unsigned")) taskFl.Add("!unsigned");
+                    foreach (var a in acts.Where(a => Ctx.LockedDrop(a.Prog, a.Line)))
+                    {
+                        Why.Add(name, "!unsigned", Ctx.LockedReason(a.Line));
+                        Why.Add(a.Prog, "!unsigned", Ctx.LockedReason(a.Line));
+                    }
                     if (hidden && !ms && acts.Any(a => a.Prog.Length > 0 && !Trusted(a.Prog)))
                     {
                         if (!taskFl.Contains(HiddenTaskFlag)) taskFl.Add(HiddenTaskFlag);
@@ -1129,7 +1209,7 @@ namespace Spor.Modules
                         c.Event(fi.CreationTimeUtc, "TSK", null, text: $"task {Rules.Fix(name)} created: {Util.Clip(first.Line ?? "", 120)}");
                         if (changed) c.Event(fi.LastWriteTimeUtc, "TSK", null, text: $"task {Rules.Fix(name)} changed");
                     }
-                    if (strongFl.Count > 0 || acts.Any(a => a.Prog.Length > 0 && !Trusted(a.Prog) && Ctx.BadSig(a.Line)) || (hidden && !ms && acts.Any(a => a.Prog.Length > 0 && !Trusted(a.Prog))))
+                    if (strongFl.Count > 0 || acts.Any(a => a.Prog.Length > 0 && !Trusted(a.Prog) && Ctx.Unverified(a.Prog, a.Line)) || (hidden && !ms && acts.Any(a => a.Prog.Length > 0 && !Trusted(a.Prog))))
                         // "task \X: program [status] => arguments ..." like every item line (up to 0.8.0 the arguments came after a double blank)
                         c.Find(fi.CreationTimeUtc, $"task {Rules.Fix(name)}{(hidden ? " (hidden)" : "")}: {Log.Item(first.Path ?? "(no action)", first.Status)}",
                                string.IsNullOrEmpty(first.Args) ? null : "arguments " + first.Args, taskFl);   // time = task file created
@@ -1273,7 +1353,7 @@ namespace Spor.Modules
             more.AddRange(acts.Skip(1).Select(a => "action: " + Log.Item(a.Path, a.Status, a.Args.Length > 0 ? "arguments " + a.Args : null, Rules.FlagCol(a.Fl))));
             more.Add("info: " + TaskCache.Hidden(false, sd) + "; time = registry key written");
             var taskFl = acts.SelectMany(a => a.Fl).Distinct().ToList();
-            if (acts.Any(a => a.Prog.Length > 0 && !Trusted(a.Prog) && Ctx.BadSig(a.Line)) && !taskFl.Contains("!unsigned")) taskFl.Add("!unsigned");
+            if (acts.Any(a => a.Prog.Length > 0 && !Trusted(a.Prog) && Ctx.Unverified(a.Prog, a.Line)) && !taskFl.Contains("!unsigned")) taskFl.Add("!unsigned");
             if (untrusted) { taskFl.Add(TaskCache.GhostFlag); Why.Add(name, TaskCache.GhostFlag, TaskCache.Hidden(false, sd)); }
             trows.Add((t ?? DateTime.MinValue, new[] { Log.T(t), "task", "-", Rules.FlagCol(taskFl), Rules.Fix(name) }, more, null));
             if (first.Prog != null && Rules.DrivePath.IsMatch(first.Prog)) c.Event(t, "TSK", first.Prog, $"task {name} registered (only in the registry)");

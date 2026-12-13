@@ -99,6 +99,8 @@ cmd	/\b(iex|irm)\b.*\b0x[0-9a-f]{1,2}\.0x[0-9a-f]{1,2}\./ key=.0x	PowerShell loa
 cmd	/powershell.*\[reflection\.assembly\]::load/ key=[reflection.assembly]::load	PowerShell loader	.NET reflection loader	powershell.exe -w h -c [Reflection.Assembly]::Load($b)	18791
 cmd	/powershell.*(?-i:JAB)[A-Za-z0-9+/]{16,}/ key=jab	PowerShell loader	base64 PowerShell script	POWersHell.EXe -nopROfi -WinDOWSTYl HiD -EN JABmAGEAMAA5ADEAYgA9AFsAbQBhAHQAaAA	10469,10470
 cmd	/mshta(\.exe)?"?\s+"?https?:\/\// key=mshta	mshta loader	mshta runs a web page (ClickFix, CountLoader)	C:\WINDOWS\system32\mshta.exe https://example.com/x	6215
+path	/\\AppData\\Local\\[A-Za-z0-9]{10,12}\\host\.(bat|ps1)$/ key=\host.	ClickFix cmd loader	host.bat / host.ps1 in a random AppData\Local folder (a ClickFix command pasted into cmd)	C:\Users\anna\AppData\Local\6UCImeuKY2c\host.bat	28379,28380
+path	/\\AppData\\Local\\Temp\\Z\d{3}\.ps1$/ key=\temp\z	ClickFix cmd loader	Temp\Z + 3 digits .ps1 (the script a ClickFix command pasted into cmd downloads with curl)	C:\Users\anna\AppData\Local\Temp\Z308.ps1	0
 cmd	*qqbkagqalqbnahaauabyaguazgblahiazqbuagmazqag	PowerShell loader	base64 Add-MpPreference (Defender exclusion)	powershell -enc QQBkAGQALQBNAHAAUAByAGUAZgBlAHIAZQBuAGMAZQAgAC0ARQB4AGMA	83,11782,11783
 task	/\{(\d{6,10})-\1\}$/	PowerShell loader	task name + {N-N} (AES PowerShell loader)	\MicrosoftEdgeUpdateTaskMachineCoreb{1795992834-1795992834}	15212,15213,15232,15233
 run	=Windows PowerShell v1.0	PowerShell loader	Run entry named like PowerShell	Windows PowerShell v1.0	14,5785,6565

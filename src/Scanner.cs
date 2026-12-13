@@ -71,6 +71,7 @@ namespace Spor
             ("SC", "ShimCache: time = the file's modification time (not when it ran or arrived: a copied file keeps its old time)"),
             ("NEW", "file created"),
             ("STP", "timestamps set, possibly faked (timestomping)"),
+            ("USN", "change journal: program or script created and deleted again (time = created)"),
             ("DRP", "drop folder sweep: a loader project folder in a Windows cache or system folder (time = folder created)"),
             ("PAT", "app code changed: Discord index.js or an Electron app.asar (time = file modified)"),
             ("DL", "browser download"),
@@ -240,7 +241,8 @@ namespace Spor
             log.Lines.AddRange(part.Lines);
         }
 
-        static void Write(string path, Log log) => File.WriteAllText(path, string.Join("\r\n", log.Lines) + "\r\n", new UTF8Encoding(true));
+        // every line without a URL's password (Secrets): history, command lines and arguments are quoted as they are
+        static void Write(string path, Log log) => File.WriteAllText(path, string.Join("\r\n", log.Lines.Select(Secrets.Redact)) + "\r\n", new UTF8Encoding(true));
 
         static void Header(Ctx c, Log log, List<string> err)
         {
@@ -482,7 +484,7 @@ namespace Spor
         /// Sub-lines the SUMMARY writes under a line: a download's addresses, a Defender detection's items, the first folder of a drop
         /// folder's group, and the ShimCache time of a copied file.
         /// </summary>
-        static readonly HashSet<string> SummaryKeys = new HashSet<string> { "from", "page", "referrer", "file", "process", "resource", "group", "shimcache", "dll", "command", "content", "urls", "program", "then" };
+        internal static readonly HashSet<string> SummaryKeys = new HashSet<string> { "from", "page", "referrer", "file", "process", "resource", "group", "shimcache", "dll", "command", "content", "urls", "program", "then", "near" };
 
         static Log Timeline(Ctx c, out List<Row> result)
         {

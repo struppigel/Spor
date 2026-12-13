@@ -71,8 +71,41 @@ namespace Spor.Modules
         static readonly Regex FetchOnly = new Regex(
             @"^\s*(curl|iwr|invoke-webrequest)(\.exe)?(" + NoSave + @")*\s+['""]?https?://[^\s'""|;&>]+['""]?(" + NoSave + @")*\s*$", Util.RX);
 
+        /// <summary>
+        /// A download tool alone or with words and switches only, no URL, path or pipe ("iwr", "iwr help", "iwr -?"), or help about one
+        /// ("Get-Help iwr"): someone reading how it works (idle-oak).
+        /// </summary>
+        static readonly Regex ToolHelp = new Regex(
+            @"^\s*((curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)(\.exe)?(\s+[-/]{0,2}[a-z?]+)*|(get-help|help|man)\s+[a-z-]+(\s+-[a-z]+)*)\s*$", Util.RX);
+
+        /// <summary>A download that saves a picture, video or text file and nothing else: no pipe, no second command (curl -L URL -o x.jpg).</summary>
+        static readonly Regex SavesMedia = new Regex(
+            @"^\s*(curl|wget|iwr|invoke-webrequest)(\.exe)?\s[^|;&]*?https?://[^|;&\s]+[^|;&]*\s(-o|--output|-outfile)\s+['""]?[^\s'""|;&]+\.(jpe?g|png|gif|webp|bmp|svg|ico|mp4|mp3|webm|wav|txt|json|csv|pdf)['""]?(\s+-[a-z-]+)*\s*$", Util.RX);
+
         /// <summary>(pure) A PowerShell history line that downloads or runs code (Rules.PsSus), not one that only fetches a page.</summary>
-        internal static bool HistorySuspicious(string line) => PsSus.IsMatch(line ?? "") && !FetchOnly.IsMatch(line ?? "");
+        internal static bool HistorySuspicious(string line) =>
+            PsSus.IsMatch(line ?? "") && !FetchOnly.IsMatch(line ?? "") && !Harmless(line ?? "");
+
+        /// <summary>
+        /// Help and a media download (ToolHelp, SavesMedia) are short lines: a long one is never taken as harmless, and SavesMedia's
+        /// backtracking stays small (new scripts' lines are read too, a Base64 line can be 100 KB).
+        /// </summary>
+        const int HarmlessMax = 400;
+
+        static bool Harmless(string line) => line.Length <= HarmlessMax && (ToolHelp.IsMatch(line) || SavesMedia.IsMatch(line));
+
+        /// <summary>A history line that runs what it gets or hides what it runs: piped or passed to iex, encoded, Base64, a script block.</summary>
+        static readonly Regex RunsCode = new Regex(
+            @"\|\s*(iex|invoke-expression)\b|\b(iex|invoke-expression)\s*[($]|\.download(string|data)\s*\(|frombase64string\s*\(|\[scriptblock\]::create|(^|\s)[/\p{Pd}]e[a-z]{0,13}\s+['""]?[a-z0-9+/=]{20}|\bmshta(\.exe)?\s+\S*https?:|\$executioncontext\.invokecommand", Util.RX);
+
+        /// <summary>A history line that weakens Defender: an exclusion or a protection switched off.</summary>
+        static readonly Regex WeakensDefender = new Regex(@"(add|set)-mppreference\s.*-(exclusion\w*|disable\w*)\b", Util.RX);
+
+        /// <summary>
+        /// (pure) How telling a suspicious history line is, for the SUMMARY's few command: lines: 2 runs code it got or hides it
+        /// (RunsCode), 1 weakens Defender, 0 the rest (a download). idle-oak: "irm ...|iex" was line 17 of 18, after "iwr" and "iwr -help".
+        /// </summary>
+        internal static int HistoryRank(string line) => RunsCode.IsMatch(line ?? "") ? 2 : WeakensDefender.IsMatch(line ?? "") ? 1 : 0;
 
         // PowerShell history: commands that download or run code, and common obfuscation (backticks in words, 'a'+'b', [char] codes,
         // reversed strings, gcm i*x, $pshome[4], any -EncodedCommand spelling, long Base64)
@@ -103,6 +136,7 @@ namespace Spor.Modules
                             if (v.Length == 0) continue;
                             v = Regex.Replace(v, @"\\1$", ""); n++;
                             bool sus = Typed(v);
+                            if (BareToolName(v) is string bare) c.RunMruTools.Add((h.User, bare, n));
                             c.Observe("cmd", v, n == 1 ? t : null, "Run dialog " + c.U(h.User) + v);
                             rt.Add(n == 1 ? Log.T(t) : "-", h.User, n.ToString(), sus ? "!suspicious" : "-", v);
                             if (n == 1) c.Event(t, "RUN", null, text: c.U(h.User) + "Run dialog: " + v, flags: sus ? new List<string> { "!suspicious" } : null);
@@ -186,7 +220,8 @@ namespace Spor.Modules
                         // the SUMMARY line with the suspicious commands themselves (the first few) on command: sub-lines
                         if (hits.Count > 0)
                             c.Find(t, $"PowerShell history {c.U(p.User)}{Path.GetFileName(f)}", $"{hits.Count} suspicious lines", new List<string> { "!suspicious" },
-                                   hits.Select(i => lines[i].Trim()).Distinct(StringComparer.Ordinal).Take(5).Select(s => ("command", Rules.Fix(Util.Clip(s, 200)))).ToList());
+                                   hits.OrderByDescending(i => HistoryRank(lines[i])).ThenBy(i => i)   // the most telling first
+                                       .Select(i => lines[i].Trim()).Distinct(StringComparer.Ordinal).Take(5).Select(s => ("command", Rules.Fix(Util.Clip(s, 200)))).ToList());
                         // a command typed again is one row: the first time in each part, the other line numbers on an also: sub-line
                         var ht = new Table("@line", "[part", "<flags", "*command");
                         void Row(int i, string part, string flag, string text)
