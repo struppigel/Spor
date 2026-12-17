@@ -458,6 +458,21 @@ namespace Spor
             return Regex.IsMatch(u, @"^[A-Z]:\\[^\\]+$");   // root of a drive
         }
 
+        /// <summary>
+        /// A folder in AppData\Local\Packages named like one of Windows' own Store apps (Microsoft.Windows.*) with another publisher ID:
+        /// Windows' own end in cw5n1h2txyewy or 8wekyb3d8bbwe (NWHStealer's miner in Microsoft.Windows.PeopleExperienceHost_gw1n1c2fhyeqy).
+        /// Only Microsoft.Windows.*: Microsoft's other apps have other IDs (Microsoft.SkypeApp_kzf8qxf38zg5c). Groups: name, ID.
+        /// </summary>
+        public static readonly Regex FakeStorePackage = new Regex(
+            @"\\AppData\\Local\\Packages\\(Microsoft\.Windows\.[^\\_]+)_(?!(?:cw5n1h2txyewy|8wekyb3d8bbwe)(?:\\|$))([a-z0-9]{13})(?=\\|$)", O);
+
+        /// <summary>(pure) The !poses-as reason of a path in a fake Store app's folder (FakeStorePackage), or null.</summary>
+        public static string FakeStoreReason(string p)
+        {
+            var m = FakeStorePackage.Match(p ?? "");
+            return m.Success ? $"in a fake Store app folder: {m.Groups[1].Value} with publisher ID {m.Groups[2].Value} (Windows' own end in cw5n1h2txyewy or 8wekyb3d8bbwe)" : null;
+        }
+
         // ClickFix without PowerShell (2026): finger.exe fetching a command from user@host (CrashFix), cmdkey storing a credential
         // for a remote host (then regsvr32 / rundll32 from its share), and a Windows program copied out of System32 to run under
         // another name (finger.exe as %temp%\ct.exe). Used by PsSus and by the ClickFix module's Run dialog check.
@@ -757,6 +772,19 @@ namespace Spor
         public static readonly Regex DefenderDriver = new Regex(
             @"^[a-z]:\\programdata\\microsoft\\windows defender\\definition updates\\[^\\]+\\mpksl[0-9a-f]+\.sys$", O);
 
+        /// <summary>
+        /// (pure) The !runtime-loader reason of a program compiled with Bun (JavaScript in the program: payload = how Pe.BunPayload saw it)
+        /// without a valid signature in a drop location or a random-named folder; null otherwise. Legitimate programs are built with Bun
+        /// too: signed, or installed in their own folder.
+        /// </summary>
+        public static string BunLoader(string path, string payload, bool validSig)
+        {
+            if (string.IsNullOrEmpty(path) || payload == null || validSig) return null;
+            bool drop = DropLocation(path);
+            if (!drop && !Names.RandomFolder(path)) return null;
+            return $"Bun-compiled JavaScript program ({payload}) without a valid signature in {(drop ? "a drop location" : "a random-named folder")}";
+        }
+
         /// <summary>A script interpreter where none is installed is a script runtime used as a loader: !runtime-loader with this reason.</summary>
         public const string InterpreterOutsideFlag = Correlate.RuntimeFlag;
         public const string InterpreterOutsideReason =
@@ -804,7 +832,7 @@ namespace Spor
         }
 
         /// <summary>
-        /// Flags from the path alone: !deceptive-name, the driver flags, !lolbin, !webdav-payload. name: also test this file name for
+        /// Flags from the path alone: !deceptive-name, the driver flags, !lolbin, !webdav-payload, !poses-as (a fake Store app's folder). name: also test this file name for
         /// LOLBins. The reasons of the flags that stand for several cases go to Why (see FlagReasons).
         /// </summary>
         public static List<string> Flags(string p, string name = null)
@@ -817,7 +845,7 @@ namespace Spor
         /// <summary>
         /// (pure) The path flags with their reasons (null for a flag that needs none): !deceptive-name for a name made to mislead (bidi
         /// override, invisible character, double extension, a folder named like a file, log syntax), !suspicious-driver for a
-        /// random-looking driver name, !vulnerable-driver, !lolbin, !webdav-payload.
+        /// random-looking driver name, !vulnerable-driver, !lolbin, !webdav-payload, !poses-as for a fake Store app's folder (FakeStorePackage).
         /// </summary>
         public static List<(string Flag, string Reason)> FlagReasons(string p, string name = null)
         {
@@ -832,6 +860,7 @@ namespace Spor
             if (Lol.IsMatch(p) || (name != null && Lol.IsMatch("\\" + name))) f.Add(("!lolbin", null));
             if (LogSyntax.IsMatch(p)) f.Add((DeceptiveNameFlag, "the path contains \" => \" or a status in brackets, made to look like log text"));
             if (WebDav.IsPayloadPath(p)) f.Add((WebDav.PayloadFlag, null));
+            if (FakeStoreReason(p) is string store) f.Add((PosesAsFlag, store));
             return f;
         }
 
@@ -992,7 +1021,7 @@ namespace Spor
             DisguisedPeFlag + " = DLL under a name that is not a code type (.dat, .tmp, .bin, ...) that Windows loads as code: a svchost service's ServiceDll, a rundll32 DLL or a task's COM handler (signed or not), or an unsigned module of a running process named like data (DIRTYBULK's PUMPBENCH: System32\\x123456.dat as ServiceDll); its signature is checked by content",
             "!proxy-exec = started through a Windows program that launches programs for others (forfiles /c, pcalua -a, conhost --headless, cmd /c call, ...), from outside Windows and Program Files; on the launcher's own 4688/SYSMON line: pointed at a program outside them that runs as its own process (not a batch file cmd runs)",
             "!padded = new file inflated with one repeated byte against scanner and sandbox size limits: a program (its overlay) or data next to a new program",
-            "!runtime-loader = a script runtime (Python/Ren'Py, AutoIt, Node.js, Electron unless signed by a well-known publisher, Java, Lua) used as a loader: a new launcher with loader signs in its folder (padded or encrypted random-named data, a hidden file next to its scripts, a program it started, or a !motw-removed file near a run), or an interpreter in a Windows folder or a drop location without an uninstaller, started by persistence or running (why: says so)",
+            "!runtime-loader = a script runtime (Python/Ren'Py, AutoIt, Node.js, Electron unless signed by a well-known publisher, Java, Lua) used as a loader: a new launcher with loader signs in its folder (padded or encrypted random-named data, a hidden file next to its scripts, a program it started, or a !motw-removed file near a run), or an interpreter in a Windows folder or a drop location without an uninstaller, started by persistence or running, or a program compiled with Bun (its JavaScript inside) without a valid signature in a drop location (why: says so)",
             "!known-malware = matches a pattern of a known malware family (Autodetect, resources/autodetect.txt); the line names the family",
             "!injection-host = Windows accessory (calc, charmap, dllhost) that loaded unsigned code from outside Windows and Program Files, or a script from a drop location or a random-named folder (Prefetch) or runs with arguments it never takes: malware injected into it",
             "!renamed-program = hint: a signed program under a random-looking or lure name that is not its original name (in SUMMARY only with a strong flag nearby)",

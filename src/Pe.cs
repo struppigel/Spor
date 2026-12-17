@@ -25,6 +25,7 @@ namespace Spor
         public string Pdb;                                            // CodeView (RSDS) PDB path, or null
         public long OverlayOffset;                                    // end of the last section's raw data; 0 = unknown
         public long CertOffset, CertSize;                             // the Authenticode signature (file offset), 0 = none
+        public readonly List<string> Sections = new List<string>();  // section names (".text", ".bun", ...), in table order
 
         /// <summary>Exports that only forward or jump elsewhere (a proxy DLL in front of the real one).</summary>
         public int ForwardedExports => Exports.Count(e => e.Forwarder || e.Stub);
@@ -85,6 +86,47 @@ namespace Spor
                 }
             }
             catch { return false; }
+        }
+
+        /// <summary>The section names of a PE file (headers only), empty when it is none or cannot be read. Never throws.</summary>
+        public static List<string> SectionNames(Stream s)
+        {
+            try { return s == null ? new List<string>() : new Reader(s, 64 * 1024).SectionNames(); }
+            catch { return new List<string>(); }
+        }
+
+        /// <summary>The sections a Bun-compiled program (bun build --compile) keeps its JavaScript in (Bun's src/exe_format/pe.rs).</summary>
+        public static readonly string[] BunSections = { ".bun", ".bundata", ".buncode" };
+
+        /// <summary>What older Bun versions append after the embedded JavaScript, at the very end of the program.</summary>
+        public const string BunTrailer = "---- Bun! ----";
+
+        /// <summary>
+        /// How a PE file shows it was compiled with Bun: "a .bun section", "a Bun trailer", or null. Reads the headers and the last
+        /// 64 bytes; never throws.
+        /// </summary>
+        public static string BunPayload(string path)
+        {
+            try
+            {
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096))
+                    return BunPayload(fs);
+            }
+            catch { return null; }
+        }
+
+        public static string BunPayload(Stream s)
+        {
+            try
+            {
+                var names = SectionNames(s);
+                if (names.Count == 0) return null;
+                var bun = names.FirstOrDefault(n => BunSections.Contains(n, StringComparer.Ordinal));
+                if (bun != null) return "a " + bun + " section";
+                var tail = ReadAt(s, Math.Max(0, s.Length - 64), (int)Math.Min(64, s.Length));
+                return tail != null && Encoding.ASCII.GetString(tail).Contains(BunTrailer) ? "a Bun trailer" : null;
+            }
+            catch { return null; }
         }
 
         /// <summary>`count` bytes at `offset`, or null when the file is shorter.</summary>
@@ -186,6 +228,7 @@ namespace Spor
             ulong imageBase;
             ushort characteristics;
             long end;
+            string[] names = new string[0];
 
             (uint Rva, uint Size) Dir(int i) => i < ndd && ddStart + i * 8 + 8 <= opt.Length ? (U32(opt, ddStart + i * 8), U32(opt, ddStart + i * 8 + 4)) : (0u, 0u);
 
@@ -214,9 +257,13 @@ namespace Spor
                 var st = At(pe + 24 + optSize, nsec * 40);
                 if (st == null || st.Length < nsec * 40) return false;
                 secs = new Section[nsec];
+                names = new string[nsec];
                 end = 0;
                 for (int i = 0; i < nsec; i++)
                 {
+                    int n = 0;
+                    while (n < 8 && st[i * 40 + n] != 0) n++;
+                    names[i] = Encoding.ASCII.GetString(st, i * 40, n);
                     secs[i] = new Section { VSize = U32(st, i * 40 + 8), Va = U32(st, i * 40 + 12), RawSize = U32(st, i * 40 + 16), Raw = U32(st, i * 40 + 20) };
                     if (secs[i].RawSize > 0) end = Math.Max(end, (long)secs[i].Raw + secs[i].RawSize);
                 }
@@ -276,10 +323,14 @@ namespace Spor
                 return data != null && data.Length == size ? data : null;
             }
 
+            /// <summary>The section names only (no imports, exports, ...); empty when it is no PE file.</summary>
+            public List<string> SectionNames() => Headers() ? names.ToList() : new List<string>();
+
             public PeInfo Parse()
             {
                 if (!Headers()) return PeInfo.Empty;
                 var info = new PeInfo { Valid = true, Is64 = is64, IsDll = (characteristics & 0x2000) != 0, OverlayOffset = end };
+                info.Sections.AddRange(names);
                 var cert = Dir(4);   // the security directory holds a file offset, not an RVA
                 if (cert.Rva != 0 && cert.Size != 0) { info.CertOffset = cert.Rva; info.CertSize = cert.Size; }
                 // each part on its own: a broken export table keeps the imports

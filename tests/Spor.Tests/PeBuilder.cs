@@ -30,6 +30,9 @@ namespace Spor.Tests
         public PeBuilder Export(string name, params byte[] code) { exports.Add((name, null, code)); return this; }
         public PeBuilder Pdb(string path) { pdb = path; return this; }
         public PeBuilder Overlay(byte[] bytes) { overlay = bytes; return this; }
+        /// <summary>The one section's name (default ".data"; at most 8 characters).</summary>
+        public PeBuilder SectionName(string name) { sectionName = name; return this; }
+        string sectionName = ".data";
         public PeBuilder Dll() { dll = true; return this; }
         public PeBuilder WithCertificate() { cert = true; return this; }
         /// <summary>One resource (type and name: a string, or "#10" for a numeric ID) with language 1033.</summary>
@@ -155,7 +158,7 @@ namespace Spor.Tests
             if (cert) { O32(dd + 4 * 8, (uint)certAt); O32(dd + 4 * 8 + 4, 16); }
             w.Write(opt);
             // section table
-            var name = new byte[8]; Encoding.ASCII.GetBytes(".data").CopyTo(name, 0);
+            var name = new byte[8]; Encoding.ASCII.GetBytes(sectionName).CopyTo(name, 0);
             w.Write(name); w.Write((uint)sec.Count); w.Write(SectionRva); w.Write((uint)sec.Count); w.Write(SectionRaw);
             w.Write(new byte[16]);
             while (f.Length < SectionRaw) w.Write((byte)0);

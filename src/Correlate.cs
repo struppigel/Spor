@@ -104,6 +104,8 @@ namespace Spor
             ShimCopies(c);
             try { RuntimeLaunchers(c); }
             catch (Exception e) { c.Err.Add("script-runtime check: " + e.Message); }
+            try { BunLoaders(c); }
+            catch (Exception e) { c.Err.Add("Bun program check: " + e.Message); }
             try { UsbDrives(c); }
             catch (Exception e) { c.Err.Add("USB drive check: " + e.Message); }
             try { RunDialogChains(c); }
@@ -334,8 +336,11 @@ namespace Spor
             return Enumerable.Range(0, pending.Count).Where(i => pending[i].Path == null || !folded.Contains(pending[i].Path)).ToList();
         }
 
-        /// <summary>The pending ShimCache findings (Ctx.PendingShim): folded into later evidence when copied, else written as before.</summary>
-        static void ShimCopies(Ctx c)
+        /// <summary>
+        /// The pending ShimCache findings (Ctx.PendingShim): folded into later evidence when copied, else written as before, with the
+        /// file's marks (in a Defender exclusion, ...: no timeline event gets them for it) and its path for Autodetect.
+        /// </summary>
+        internal static void ShimCopies(Ctx c)
         {
             var pending = c.PendingShim.ToList();
             c.PendingShim.Clear();
@@ -349,7 +354,34 @@ namespace Spor
                 keep = FoldCopiedShimCache(c.Events, pending.Select(p => (p.T, p.Path)).ToList(), Created);
             }
             catch (Exception e) { c.Err.Add("ShimCache copy check: " + e.Message); keep = Enumerable.Range(0, pending.Count); }
-            foreach (var i in keep) { var p = pending[i]; c.FindAs(p.Module, p.T, p.Item, p.Details, p.Flags); }
+            foreach (var i in keep)
+            {
+                var p = pending[i];
+                if (p.Path != null && Rules.DrivePath.IsMatch(p.Path)) c.Observe("path", p.Path, p.T);
+                var flags = (p.Flags ?? new List<string>()).Concat(c.MarksOf(p.Path, p.T)).Distinct().ToList();
+                c.FindAs(p.Module, p.T, p.Item, p.Details, flags);
+            }
+        }
+
+        /// <summary>
+        /// Programs of the timeline compiled with Bun, its JavaScript inside (Rules.BunLoader): !runtime-loader on all their lines (MarkPath,
+        /// before ApplyMarks), the reason to Why. Only programs in drop locations or random-named folders are read (headers and the last
+        /// 64 bytes), and signatures checked only for Bun programs.
+        /// </summary>
+        internal static void BunLoaders(Ctx c)
+        {
+            var exes = c.Events.Where(e => e.Path != null && e.Path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && Rules.DrivePath.IsMatch(e.Path))
+                               .GroupBy(e => c.RealCase(e.Path), Util.IC);
+            foreach (var g in exes)
+            {
+                var exe = g.Key;
+                if (!(Rules.DropLocation(exe) || Names.RandomFolder(exe)) || !File.Exists(exe)) continue;
+                var payload = Pe.BunPayload(exe);
+                var reason = payload == null ? null : Rules.BunLoader(exe, payload, c.SignedOk(exe));
+                if (reason == null) continue;
+                c.MarkPath(exe, RuntimeFlag);
+                foreach (var p in g.Select(e => e.Path).Prepend(exe).Distinct()) Why.Add(p, RuntimeFlag, reason);
+            }
         }
 
         static readonly Regex VolumePath =new Regex(@"^\\VOLUME\{[0-9a-f]+-([0-9a-f]{8})\}", Util.RX);

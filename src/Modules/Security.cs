@@ -563,7 +563,7 @@ namespace Spor.Modules
             c.Out.Sub("Defender exclusions (current)", "kind: Paths, Processes, ... ; (policy) = set through Group Policy / the Policies key, where malware also writes them");
             bool denied = false;
             broadExclusions = 0;
-            var xt = new Table("@time", "[kind", "<flags", "*exclusion");
+            var xt = new Table("@time", "[kind", "<flags", "*exclusion", "=folder");
             var flag = new List<string> { DefenderTamperedFlag };
             foreach (var (root, policy) in new[] { (@"SOFTWARE\Microsoft\Windows Defender\Exclusions\", false), (@"SOFTWARE\Policies\Microsoft\Windows Defender\Exclusions\", true) })
             foreach (var kind in new[] { "Paths", "Extensions", "Processes", "IpAddresses", "TemporaryPaths" })
@@ -580,10 +580,14 @@ namespace Spor.Modules
                         foreach (var n in names)
                         {
                             var xfl = kind == "Processes" && Rules.Miner(n, null) ? flag.Concat(new[] { Rules.MinerFlag }).ToList() : flag;   // wildrig-ng.exe
-                            xt.Add(Log.T(t), shown, Rules.FlagCol(xfl), Rules.Fix(n));
-                            if (t < c.Since) c.Find(t, $"Defender exclusion ({shown}): {Rules.Fix(n)}", null, xfl);   // time = key changed; newer changes: timeline DEF line
                             // the files in an excluded folder, an excluded program: Defender does not look at them
                             var x = Environment.ExpandEnvironmentVariables(n.Trim().Trim('"'));
+                            bool pathKind = (kind == "Paths" || kind == "TemporaryPaths") && Rules.DrivePath.IsMatch(x);
+                            xt.Add(Log.T(t), shown, Rules.FlagCol(xfl), Rules.Fix(n), pathKind ? ExclusionState(x) : null);
+                            if (t < c.Since) c.Find(t, $"Defender exclusion ({shown}): {Rules.Fix(n)}", null, xfl);   // time = key changed; newer changes: timeline DEF line
+                            // a known family's folder matches even when the exclusion is all that is left of it (no walk: malware excludes
+                            // Temp or a whole drive)
+                            if (pathKind) c.Observe("path", ExcludedPathKey(x, File.Exists(x), Directory.Exists(x)), t, $"Defender exclusion ({shown}): {Rules.Fix(n)}");
                             // added in the time window: only lines from then on (files written before were scanned)
                             exclusionAdded.TryGetValue((root + kind + "\\" + n).ToLowerInvariant(), out var since);
                             // a broad one (C:\Users, a drive) is the finding itself: its files are every game and updater of the PC
@@ -626,6 +630,27 @@ namespace Spor.Modules
         }
 
         int broadExclusions;
+
+        /// <summary>
+        /// "exists" or "gone" for a path exclusion: a gone folder that is still excluded is left from a cleaned or moved infection.
+        /// Null when it cannot be checked.
+        /// </summary>
+        internal static string ExclusionState(string path)
+        {
+            try { return Directory.Exists(path) || File.Exists(path) ? "exists" : "gone"; }
+            catch { return null; }
+        }
+
+        /// <summary>
+        /// (pure) An excluded path as Autodetect gets it: a folder ends with "\" (its family rows match "...\folder\"), a file does not.
+        /// Gone: a folder unless its last name has an extension.
+        /// </summary>
+        internal static string ExcludedPathKey(string path, bool isFile, bool isDir)
+        {
+            var p = (path ?? "").TrimEnd('\\');
+            bool file = isFile || (!isDir && Regex.IsMatch(Util.Leaf(p), @"\.[A-Za-z0-9]{1,8}$"));
+            return file ? p : p + "\\";
+        }
 
         /// <summary>
         /// Exclusion key (ExclusionKey) -> when a 5007 event in the time window added it; null when it was there before. Missing: older

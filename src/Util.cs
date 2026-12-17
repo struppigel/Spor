@@ -155,12 +155,14 @@ namespace Spor
         /// <summary>
         /// (pure) A folder walks leave out as Store app data: a Store app's own folder in AppData\Local\Packages (PackageFamily), or
         /// a folder named Packages anywhere else (NuGet, package caches). AppData\Local\Packages itself is entered: malware puts
-        /// folders there that are no app's (tranquil-level: a fake Google Translate extension in Packages\Extensions\&lt;hash&gt;).
+        /// folders there that are no app's (tranquil-level: a fake Google Translate extension in Packages\Extensions\&lt;hash&gt;), and
+        /// folders named like Windows' own apps with another publisher ID (Rules.FakeStorePackage: NWHStealer's miner).
         /// </summary>
         public static bool StoreSkip(string folder)
         {
             var name = Leaf(folder ?? ""); var parent = Folder(folder ?? "");
-            if (parent.EndsWith(@"\AppData\Local\Packages", StringComparison.OrdinalIgnoreCase)) return PackageFamily.IsMatch(name);
+            if (parent.EndsWith(@"\AppData\Local\Packages", StringComparison.OrdinalIgnoreCase))
+                return PackageFamily.IsMatch(name) && !Rules.FakeStorePackage.IsMatch(folder.TrimEnd('\\'));
             return name.Equals("Packages", StringComparison.OrdinalIgnoreCase) && !parent.EndsWith(@"\AppData\Local", StringComparison.OrdinalIgnoreCase);
         }
 

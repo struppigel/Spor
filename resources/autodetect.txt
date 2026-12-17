@@ -123,6 +123,12 @@ path	*\appdata\local\microsoft\windows\contentdelivery\shellhost.exe	Coinminer	f
 path	*\appdata\local\microsoft\windows\systemcache\diagnostics\performancetraces\	Coinminer	miner folder (WinShellHost32.exe)	C:\Users\anna\AppData\Local\Microsoft\Windows\SystemCache\Diagnostics\PerformanceTraces\WinShellHost32.exe	0
 path	*\appdata\local\microsoft\windows\ntprofileindex\	Coinminer	Python miner folder	C:\Users\anna\AppData\Local\Microsoft\Windows\NtProfileIndex\python.exe	0
 task	/^\\(StateRepositoryBroker|RuntimeBroker)$/	Coinminer	task named like a Windows process (runs the miner every minute)	\StateRepositoryBroker	0
+
+# NWHStealer (2026: a miner in folders named like Windows' and Office's, excluded from Defender by policy; enchanted-lake)
+path	*\appdata\local\packages\microsoft.windows.peopleexperiencehost_gw1n1c2fhyeqy\	NWHStealer	miner in a fake Store app folder (the real one ends in cw5n1h2txyewy)	C:\Users\anna\AppData\Local\Packages\Microsoft.Windows.PeopleExperienceHost_gw1n1c2fhyeqy\AC\Temp\RuntimeBroker.exe	29210,29212
+path	*\appdata\local\microsoft\officebroker\	NWHStealer	miner in a fake Office folder	C:\Users\anna\AppData\Local\Microsoft\OfficeBroker\svchost.exe	29211,29213
+task	/^\\(WindowsSystemService|RuntimeBrokerService)$/	NWHStealer	task that starts its miner (names from VirusTotal)	\WindowsSystemService	0
+
 # DIRTYBULK (USB worm, Mandiant 2025): printui.exe side-loads DIRTYBULK from a lookalike "C:\Windows \System32", CUTFAIL installs
 # PUMPBENCH as a svchost DcomLaunch service x+6 digits with ServiceDll System32\x+6 digits.dat, HIGHREPS runs as task console_zero
 service	/^x\d{6}$/	DirtyBulk	PUMPBENCH backdoor service x+6 digits (svchost DcomLaunch, ServiceDll System32\x+6 digits.dat)	x135682	0
