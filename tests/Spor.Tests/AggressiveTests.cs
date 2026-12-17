@@ -7,44 +7,47 @@ using Xunit;
 namespace Spor.Tests
 {
     /// <summary>
-    /// The aggressive whitelist (-aggressive, command line only): normal logs mark what it would hide with " ~", -aggressive hides it.
+    /// The late whitelist (Aggr; the -aggressive trial of 0.10.0 to 0.21.0, normal whitelist since 0.22.0): records are marked with
+    /// " ~" during the scan, the end of the scan lifts the marks a later module contradicts and hides the rest (counted).
     /// The near-miss paths are from real infections (RenLoader, PavinLoader, the Adobe-signed S_Pipe sideload kit): they must stay.
     /// </summary>
     [Collection("static rules")]
     public class AggressiveTests
     {
-        // ---- command line
+        // ---- the whitelist hides, no option
 
         [Fact]
-        public void OnlyTheCommandLineTurnsItOn()
+        public void TheWhitelistHidesTheMarkedRecords()
         {
-            Assert.False(new Options().Aggressive);   // the window builds its options from the defaults
-            Assert.True(Program.Parse(new[] { "-aggressive" }).Aggressive);
-            Assert.False(Program.Parse(new[] { "-scan" }).Aggressive);
+            var before = Rules.Whitelist;
+            try
+            {
+                Rules.Whitelist = true;
+                Assert.True(Aggr.On);
+                Assert.True(Aggr.Hide);
+                Rules.Whitelist = false;   // -nowhitelist: nothing is marked, nothing hidden
+                Assert.False(Aggr.On);
+                Assert.False(Aggr.Hide);
+            }
+            finally { Rules.Whitelist = before; }
         }
 
         [Fact]
-        public void NotWithoutTheWhitelist() =>
-            Assert.Throws<ArgumentException>(() => Program.Parse(new[] { "-aggressive", "-nowhitelist" }));
+        public void TheTrialOptionIsGone() =>
+            Assert.Throws<ArgumentException>(() => Program.Parse(new[] { "-aggressive" }));   // unknown option
 
-        // ---- Table: mark or hide
+        // ---- Table: mark (during the scan) or hide (its end)
 
-        static List<string> Write(bool aggressive, Action<Table> fill, params string[] cols) => Write(aggressive, fill, null, cols);
+        static List<string> Write(bool hide, Action<Table> fill, params string[] cols) => Write(hide, fill, null, cols);
 
-        static List<string> Write(bool aggressive, Action<Table> fill, Func<string, bool> keep, params string[] cols)
+        static List<string> Write(bool hide, Action<Table> fill, Func<string, bool> keep, params string[] cols)
         {
-            var before = Rules.Aggressive;
-            try
-            {
-                Rules.Aggressive = aggressive;
-                var t = new Table(cols.Length > 0 ? cols : new[] { "@time", "<flags", "*item" });
-                fill(t);
-                var log = new Log();
-                t.WriteTo(log);
-                Aggr.Finish(log.Lines, 0, keep, aggressive);
-                return log.Lines;
-            }
-            finally { Rules.Aggressive = before; }
+            var t = new Table(cols.Length > 0 ? cols : new[] { "@time", "<flags", "*item" });
+            fill(t);
+            var log = new Log();
+            t.WriteTo(log);
+            Aggr.Finish(log.Lines, 0, keep, hide);
+            return log.Lines;
         }
 
         static void Two(Table t)
@@ -57,22 +60,22 @@ namespace Spor.Tests
         }
 
         [Fact]
-        public void NormalLogsMarkTheLineAtTheVeryEnd()
+        public void TheMarkGoesAtTheVeryEndOfTheLine()
         {
             var l = Write(false, Two);
             Assert.Contains(@"2026-11-01 10:00:01 C:\a\noise.exe ~", l);
             Assert.Contains(@"    program: y", l);   // sub-lines of a marked record stay unmarked
             Assert.Contains(@"2026-11-01 10:00:00 C:\a\keep.exe", l);
-            Assert.DoesNotContain(l, x => x.StartsWith("(Hidden by -aggressive", StringComparison.Ordinal));
+            Assert.DoesNotContain(l, x => x.StartsWith("(Hidden", StringComparison.Ordinal));
         }
 
         [Fact]
-        public void AggressiveHidesTheRecordWithItsSubLinesAndCountsIt()
+        public void HidingTakesTheRecordWithItsSubLinesAndCountsIt()
         {
             var l = Write(true, Two);
             Assert.DoesNotContain(l, x => x.Contains("noise.exe") || x == "    program: y");
             Assert.Contains(@"2026-11-01 10:00:00 C:\a\keep.exe", l);
-            Assert.Contains("(Hidden by -aggressive: noise files (1).)", l);
+            Assert.Contains("(Hidden (-nowhitelist lists them): noise files (1).)", l);
         }
 
         [Fact]
@@ -90,8 +93,8 @@ namespace Spor.Tests
         {
             var normal = Write(false, t => { t.Add("2026-11-01 10:00:00", flags, @"C:\a\x.exe"); t.Aggr("x"); });
             Assert.DoesNotContain(normal, x => Aggr.IsMarked(x));
-            var aggressive = Write(true, t => { t.Add("2026-11-01 10:00:00", flags, @"C:\a\x.exe"); t.Aggr("x"); });
-            Assert.Contains(aggressive, x => x.Contains(@"C:\a\x.exe"));
+            var hidden = Write(true, t => { t.Add("2026-11-01 10:00:00", flags, @"C:\a\x.exe"); t.Aggr("x"); });
+            Assert.Contains(hidden, x => x.Contains(@"C:\a\x.exe"));
         }
 
         [Fact]
@@ -106,17 +109,17 @@ namespace Spor.Tests
             var normal = Write(false, Fill);
             Assert.Contains(@"    loaded: E:\Game\renpy\common\00start.rpy ~", normal);
             Assert.Contains(@"    loaded: E:\Game\game\libwin.rpa", normal);
-            var aggressive = Write(true, Fill);
-            Assert.DoesNotContain(aggressive, x => x.Contains("00start.rpy"));
-            Assert.Contains(@"    loaded: E:\Game\game\libwin.rpa", aggressive);
-            Assert.Contains("(Hidden by -aggressive: engine files (1).)", aggressive);
+            var hidden = Write(true, Fill);
+            Assert.DoesNotContain(hidden, x => x.Contains("00start.rpy"));
+            Assert.Contains(@"    loaded: E:\Game\game\libwin.rpa", hidden);
+            Assert.Contains("(Hidden (-nowhitelist lists them): engine files (1).)", hidden);
         }
 
         [Fact]
         public void AllHiddenLeavesOnlyTheCount()
         {
             var l = Write(true, t => { t.Add("2026-11-01 10:00:00", "", @"C:\a\x.exe"); t.Aggr("x"); });
-            Assert.Equal(new[] { "(Hidden by -aggressive: x (1).)" }, l);
+            Assert.Equal(new[] { "(Hidden (-nowhitelist lists them): x (1).)" }, l);
         }
 
         [Fact]
@@ -181,11 +184,11 @@ namespace Spor.Tests
             var normal = Write(false, Docs, NextToADetection);
             Assert.Contains(@"2026-11-25 03:53:12 C:\Users\Fadi pc\Desktop\saved\masq.txt", normal);   // unmarked
             Assert.Contains(@"2026-11-25 03:53:13 C:\Users\Fadi pc\Dropbox\notes.txt ~", normal);
-            var aggressive = Write(true, Docs, NextToADetection);
-            Assert.Contains(@"2026-11-25 03:53:12 C:\Users\Fadi pc\Desktop\saved\masq.txt", aggressive);
-            Assert.DoesNotContain(aggressive, l => l.Contains("notes.txt"));
-            Assert.Contains("(Hidden by -aggressive: documents opened (1).)", aggressive);
-            Assert.DoesNotContain(aggressive, l => l.Contains("\u0001"));
+            var hidden = Write(true, Docs, NextToADetection);
+            Assert.Contains(@"2026-11-25 03:53:12 C:\Users\Fadi pc\Desktop\saved\masq.txt", hidden);
+            Assert.DoesNotContain(hidden, l => l.Contains("notes.txt"));
+            Assert.Contains("(Hidden (-nowhitelist lists them): documents opened (1).)", hidden);
+            Assert.DoesNotContain(hidden, l => l.Contains("\u0001"));
         }
 
         [Fact]
@@ -228,7 +231,7 @@ namespace Spor.Tests
         {
             var lines = new List<string> { "(comment ~", @"2026-11-01 C:\x\y ~", Aggr.Start, "(line: x)", "", @"C:\a\n.exe ~", Aggr.EndOf(new[] { "noise" }) };
             Aggr.Finish(lines, 0, null, true);
-            Assert.Equal(new[] { "(comment ~", @"2026-11-01 C:\x\y ~", "(Hidden by -aggressive: noise (1).)" }, lines);
+            Assert.Equal(new[] { "(comment ~", @"2026-11-01 C:\x\y ~", "(Hidden (-nowhitelist lists them): noise (1).)" }, lines);
         }
 
         [Fact]
@@ -244,7 +247,7 @@ namespace Spor.Tests
             Assert.Equal(new[] { @"2026-11-25 03:53:12 C:\Users\Fadi pc\Desktop\saved\masq.txt" },
                          Aggr.Unmarked(lines).Where(l => l.Contains(@":\")).ToArray());   // what FILES counts as shown
             Aggr.Finish(lines, 0, null, true);   // the end: hidden, with the reason of the mark that was left
-            Assert.Contains("(Hidden by -aggressive: documents opened (1).)", lines);
+            Assert.Contains("(Hidden (-nowhitelist lists them): documents opened (1).)", lines);
             Assert.DoesNotContain(lines, Aggr.IsSentinel);
             Assert.DoesNotContain(lines, l => l.Contains("notes.txt"));
         }
@@ -269,7 +272,7 @@ namespace Spor.Tests
             var b = new List<string> { "x", "" };
             b.AddRange(a.Lines);   // as Scanner.Append does
             Aggr.Finish(b, 0, null, true);
-            Assert.Equal(new[] { "x", "", "(Hidden by -aggressive: documents opened (2).)" }, b);
+            Assert.Equal(new[] { "x", "", "(Hidden (-nowhitelist lists them): documents opened (2).)" }, b);
         }
 
         [Fact]
@@ -382,20 +385,20 @@ namespace Spor.Tests
         // ---- whitelist file
 
         [Fact]
-        public void TheBuiltInFileHasTheAggressiveScopes()
+        public void TheBuiltInFileHasTheLateScopes()
         {
             var built = Whitelist.Parse(Util.Embedded(Whitelist.OverrideFile));
-            Assert.NotEmpty(built.Of("aggr:pair"));
-            Assert.NotEmpty(built.Of("aggr:staging"));
-            Assert.Contains(built.Of("aggr:pair"), v => v.Contains("ONEDRIVE") && v.EndsWith("=> Microsoft Corporation"));
-            Assert.DoesNotContain(built.Of("aggr:pair"), v => v.IndexOf("DISCORD", StringComparison.OrdinalIgnoreCase) >= 0);   // token stealers
+            Assert.NotEmpty(built.Of("user-app"));
+            Assert.NotEmpty(built.Of("unpack-staging"));
+            Assert.Contains(built.Of("user-app"), v => v.Contains("ONEDRIVE") && v.EndsWith("=> Microsoft Corporation"));
+            Assert.DoesNotContain(built.Of("user-app"), v => v.IndexOf("DISCORD", StringComparison.OrdinalIgnoreCase) >= 0);   // token stealers
         }
 
         [Theory]
-        [InlineData("aggr:pair\t^\\\\USERS\\\\")]                       // no signer
-        [InlineData("aggr:pair\t^\\\\(USERS\\\\ => Someone")]           // bad regex
-        [InlineData("aggr:staging\t^\\\\(X")]
-        public void ABrokenAggressiveLineThrows(string line) =>
+        [InlineData("user-app\t^\\\\USERS\\\\")]                       // no signer
+        [InlineData("user-app\t^\\\\(USERS\\\\ => Someone")]           // bad regex
+        [InlineData("unpack-staging\t^\\\\(X")]
+        public void ABrokenLateScopeLineThrows(string line) =>
             Assert.ThrowsAny<Exception>(() => Whitelist.Parse(line + "\r\n"));
 
         [Fact]
@@ -410,6 +413,21 @@ namespace Spor.Tests
         [Fact]
         public void ThePairNeedsTheFileAndItsSigner() =>
             Assert.False(Aggr.Pair(@"C:\Users\nobody\AppData\Local\Microsoft\OneDrive\OneDrive.exe"));   // not on disk: no signature to check
+
+        // ---- PERSISTENCE: only user-app programs, never a program just for being trusted
+
+        [Fact]
+        public void ATrustedProgramsAutostartStaysListed()
+        {
+            // the -aggressive trial marked Run values, tasks and Startup items of any validly signed program in Windows / Program
+            // Files: that hid signed PUPs and remote tools analysts remove (Web Companion, IObit's tasks, AnyDesk, UrbanVPN)
+            var explorer = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+            using (var c = new Ctx(new Options()))
+            {
+                Assert.True(c.TrustedFile(explorer));
+                Assert.False(Persistence.AggrProgram(c, explorer, "", new List<string>(), 0));
+            }
+        }
     }
 
     [CollectionDefinition("static rules", DisableParallelization = true)]

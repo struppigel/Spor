@@ -13,7 +13,6 @@ namespace Spor
     {
         public int Days = 30;
         public bool Whitelist = true;
-        public bool Aggressive;           // command line -aggressive only (trial, see Aggr): never set by the window
         public string ExtraNoise = "";
         public string Algo = "SHA256";
         public int MaxMB = 500;
@@ -60,7 +59,7 @@ namespace Spor
         public List<(string Key, string Value)> More;   // indented "key: value" lines under a text event (e.g. Uninstall keys of a grouped install)
         public string Known;    // Autodetect: "known malware <family>: <note>", first in the line's details
         public int? Pid;        // process events (PROC, 4688, SYSMON): different processes of one program stay apart when flagged
-        public string Aggr;     // text events: why the aggressive whitelist hides the timeline line (Aggr), else null
+        public string Aggr;     // text events: why the late whitelist hides the timeline line (Aggr), else null
     }
 
     /// <summary>Shared state: options, users and hives, timeline, findings, file display and hashes.</summary>
@@ -691,7 +690,7 @@ namespace Spor
 
         /// <summary>
         /// The file is in the folder of an installed program (Uninstall keys, machine and per user: InstallLocation, the folders of
-        /// DisplayIcon and of the uninstaller), below it at any depth. For the aggressive whitelist (Aggr): a per-user app's folder,
+        /// DisplayIcon and of the uninstaller), below it at any depth. For the late whitelist (Aggr): a per-user app's folder,
         /// not one a sideload kit made up. A drive root or a profile folder itself does not count.
         /// </summary>
         public bool InInstalledFolder(string p)

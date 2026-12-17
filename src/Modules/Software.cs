@@ -177,8 +177,8 @@ namespace Spor.Modules
             var rows = new List<(DateTime T, string Scope, string Name, string Ver, string Pub, string Date, string Folder, string Prog, string Status, List<string> Fl, string Key, bool Hidden)>();
             int total = 0;
             var batch = new Dictionary<int, List<string>>();   // line index -> key: lines of a grouped install (each with its entry's name and version)
-            var trustedKeys = new HashSet<string>(Util.IC);    // aggressive whitelist: entries whose program is trusted (UninstallAggr)
-            var lineAggr = new Dictionary<int, string>();      // line index -> why -aggressive hides it
+            var trustedKeys = new HashSet<string>(Util.IC);    // late whitelist: entries whose program is trusted (UninstallAggr)
+            var lineAggr = new Dictionary<int, string>();      // line index -> why the late whitelist hides it
             foreach (var (scope, root, path, prefix) in keys)
             {
                 try
@@ -297,7 +297,7 @@ namespace Spor.Modules
         const string MsMsi = "Windows Installer installs and removals of Microsoft-signed packages run by SYSTEM";
 
         /// <summary>
-        /// Aggressive whitelist: an Uninstall entry whose program (icon or uninstaller, not msiexec) passes the trust rule (Windows /
+        /// Late whitelist: an Uninstall entry whose program (icon or uninstaller, not msiexec) passes the trust rule (Windows /
         /// Program Files on the system drive, valid signature, not a LOLBin) and is signed by a well-known publisher. The publisher
         /// text of the entry does not count: RenLoader's fake vendor apps claim VIA Technologies, AVerMedia, Corsair.
         /// </summary>
@@ -373,7 +373,7 @@ namespace Spor.Modules
             ev.Reverse();   // listed oldest first
             var t = new Table("@time", "[event", "*what", "=user", "name", "product code");
             var seen = new HashSet<string>(Util.IC);
-            var msInstalls = new List<(DateTime T, string Base)>();                        // aggressive: Microsoft installs that passed
+            var msInstalls = new List<(DateTime T, string Base)>();                        // late whitelist: Microsoft installs that passed
             var msRemovals = new List<(int Row, DateTime T, string Base, TEvent Ev)>();    // ... removals waiting for their update
             foreach (var e in ev)
             {
@@ -398,7 +398,7 @@ namespace Spor.Modules
                     : $"{what}: " + Regex.Replace(msg, @"^Product:\s*", "", RegexOptions.IgnoreCase);
                 var code = ProductCode(e);   // = the product's Uninstall subkey (FRST: HKLM\...\{GUID})
                 t.Add(Log.T(tm), e.Id.ToString(), text, user, name, code);
-                // aggressive whitelist: Windows Update / servicing installs of Microsoft packages (run by SYSTEM, the cached package
+                // late whitelist: Windows Update / servicing installs of Microsoft packages (run by SYSTEM, the cached package
                 // validly Microsoft-signed), and the removal of the old version within 10 minutes of such an install
                 bool msCandidate = Aggr.On && !failed && tm.HasValue && user == "SYSTEM" && maker == "Microsoft Corporation" && name.Length > 0;
                 bool msPassed = msCandidate && e.Id == 1033 && MsiByMicrosoft(code);

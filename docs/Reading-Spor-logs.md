@@ -232,6 +232,8 @@ With `whitelist on`, Spor hides what is almost always harmless, so that the log 
 
 Hidden files are counted, e.g. in `(Hidden: …)` lines in the timeline and in `--- Hidden: known-noise locations ---` at the end of a section.
 
+Spor 0.22.0: some noise can only be judged at the end of the scan, when every module's findings are known (a document next to a detected file stays). It is counted where its table ends, in `(Hidden (-nowhitelist lists them): reason (N), …)`. Logs of Spor 0.10.0 to 0.21.0 list these lines instead and end them in ` ~`: such a line is that noise, not a finding.
+
 Ask for a run with the whitelist off (uncheck *Whitelist*, or `-nowhitelist`) if:
 
 * the user has symptoms but the log shows nothing

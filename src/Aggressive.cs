@@ -5,23 +5,23 @@ using System.Linq;
 namespace Spor
 {
     /// <summary>
-    /// The aggressive whitelist (trial, command line -aggressive only, never in the window): more noise that is hidden on top of the
-    /// normal whitelist. Without -aggressive the same lines are listed and end in Mark, so normal logs show over time whether such
-    /// a line ever mattered. Rules: docs/.WHITELISTING.md, "Aggressive". Records are marked through Table.Aggr; the table decides
-    /// at WriteTo whether a marked row is written with the mark or hidden and counted.
+    /// The late whitelist (the -aggressive trial of 0.10.0 to 0.21.0, part of the normal whitelist since 0.22.0): noise that can only
+    /// be hidden at the end of the scan, when every module's findings are known. Records are marked through Table.Aggr during the
+    /// scan; Finish lifts the marks of records that name a flagged file and hides the rest (counted). With -nowhitelist nothing is
+    /// marked. Rules: docs/.WHITELISTING.md, "Decided at the end of the scan".
     /// </summary>
     static class Aggr
     {
-        /// <summary>Appended to the first line of a record that -aggressive hides, or to a sub-line it hides on its own.</summary>
+        /// <summary>Appended (during the scan only) to the first line of a record to hide, or to a sub-line hidden on its own.</summary>
         public const string Mark = " ~";
 
         /// <summary>Marks are given only with the whitelist on (-nowhitelist shows everything, unmarked).</summary>
         public static bool On => Rules.Whitelist;
 
-        /// <summary>Marked records are hidden (counted) instead of marked.</summary>
-        public static bool Hide => Rules.Whitelist && Rules.Aggressive;
+        /// <summary>Marked records are hidden (counted) at the end of the scan: always with the whitelist on.</summary>
+        public static bool Hide => Rules.Whitelist;
 
-        /// <summary>(pure) True if a line ends in the mark (the first line of a record -aggressive hides).</summary>
+        /// <summary>(pure) True if a line ends in the mark (the first line of a record to hide).</summary>
         public static bool IsMarked(string line) => line != null && line.EndsWith(Mark, StringComparison.Ordinal);
 
         /// <summary>
@@ -65,7 +65,7 @@ namespace Spor
         public static bool StealerTarget(string p) => p != null && Stealer.IsMatch(p);
 
         /// <summary>
-        /// Updater staging (Rules.InUpdaterStaging) or one of the aggressive whitelist's staging folders (scope aggr:staging, system
+        /// Updater staging (Rules.InUpdaterStaging) or one of the late whitelist's staging folders (scope unpack-staging, system
         /// drive only: Google's updater in SystemTemp, Office Click-to-Run's versioned Updates folder).
         /// </summary>
         public static bool Staging(string p)
@@ -76,7 +76,7 @@ namespace Spor
         }
 
         /// <summary>
-        /// A per-user app's program (scope aggr:pair): in the app's folder in a profile, on disk, validly signed by exactly the app's
+        /// A per-user app's program (scope user-app): in the app's folder in a profile, on disk, validly signed by exactly the app's
         /// signer, no flags, not in a random-named folder. A folder name alone is not enough: sideload kits copy signed hosts anywhere.
         /// </summary>
         public static bool Pair(string p)
@@ -119,9 +119,9 @@ namespace Spor
         /// record or sub-line for which keep(its text) is true loses its mark (another module flagged one of its files, SUMMARY
         /// names one). Not final: that is all, the Start / End lines stay (with the reasons of the marks that are left) for a later
         /// final pass; FILES is built in between and needs every line. Final: the Start / End lines go, and with hide
-        /// (-aggressive) the marked lines too, with a "(Hidden by -aggressive: ...)" comment where their table ends (a table that
-        /// lost every record loses its "(line: ...)" comment). Only lines between Start and End count as marked: a line whose
-        /// data ends in " ~" elsewhere is no mark. Lines before `from` are left as they are.
+        /// (the whitelist on) the marked lines too, with a "(Hidden (-nowhitelist lists them): ...)" comment where their table
+        /// ends (a table that lost every record loses its "(line: ...)" comment). Only lines between Start and End count as
+        /// marked: a line whose data ends in " ~" elsewhere is no mark. Lines before `from` are left as they are.
         /// </summary>
         public static void Finish(List<string> lines, int from, Func<string, bool> keep, bool hide, bool final = true)
         {
@@ -212,11 +212,11 @@ namespace Spor
             }
         }
 
-        /// <summary>(pure) "(Hidden by -aggressive: why (N), why (N).)", null without counts.</summary>
+        /// <summary>(pure) "Hidden (-nowhitelist lists them): why (N), why (N)." (written in brackets), null without counts.</summary>
         public static string Comment(IDictionary<string, int> counts)
         {
             if (counts == null || counts.Count == 0) return null;
-            return "Hidden by -aggressive: " + string.Join(", ", counts.Select(kv => $"{kv.Key} ({kv.Value})")) + ".";
+            return "Hidden (-nowhitelist lists them): " + string.Join(", ", counts.Select(kv => $"{kv.Key} ({kv.Value})")) + ".";
         }
     }
 }

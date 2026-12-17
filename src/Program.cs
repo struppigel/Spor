@@ -19,7 +19,6 @@ Without options Spor opens its window. With options it scans without a window:
   -days N          time window for Amcache, execution evidence, ShimCache (default 30)
   -nowhitelist     show everything: no trusted folders, no known-noise folders, no Windows servicing,
                    no inbox/Microsoft driver filtering (flags like !lolbin work the same either way)
-  -aggressive      hide more noise (trial: lines it hides are marked in normal logs)
   -noise REGEX     your own known-noise regex, added to each module's list (e.g. \\STEAMAPPS\\COMMON\\)
   -profile NAME    which modules run: default (all except usb), usb (USB worm: prefetch, exec, files, persistence,
                    processes, usb), all
@@ -82,7 +81,6 @@ Without options Spor opens its window. With options it scans without a window:
                     case "scan": break;
                     case "days": o.Days = int.Parse(Val()); break;
                     case "nowhitelist": case "all": o.Whitelist = false; break;
-                    case "aggressive": o.Aggressive = true; break;
                     case "noise": o.ExtraNoise = Val(); new System.Text.RegularExpressions.Regex(o.ExtraNoise); break;
                     case "profile": o.Profile = Val().ToLowerInvariant(); if (Scanner.ProfileModules(o.Profile) == null) throw new ArgumentException("unknown profile " + o.Profile); break;
                     case "modules": o.Modules = new HashSet<string>(Val().Split(',').Select(x => x.Trim()), StringComparer.OrdinalIgnoreCase); break;
@@ -95,7 +93,6 @@ Without options Spor opens its window. With options it scans without a window:
                     default: throw new ArgumentException("unknown option " + args[i]);
                 }
             }
-            if (o.Aggressive && !o.Whitelist) throw new ArgumentException("-aggressive needs the whitelist: not with -nowhitelist");
             if (o.Modules != null)
                 foreach (var m in o.Modules) if (!Scanner.All.Any(x => x.Id.Equals(m, StringComparison.OrdinalIgnoreCase))) throw new ArgumentException("unknown module " + m);
             return o;

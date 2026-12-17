@@ -134,7 +134,7 @@ namespace Spor.Modules
         }
 
         /// <summary>
-        /// Aggressive whitelist: an entry without path is the same file as one with a path - the same name (not a random one) and
+        /// Late whitelist: an entry without path is the same file as one with a path - the same name (not a random one) and
         /// SHA1 - that passes the trust rule (Windows / Program Files, valid signature, no LOLBin or interpreter: PavinLoader runs
         /// renamed copies of the real MSBuild, whose SHA1 matches Microsoft's).
         /// </summary>
@@ -181,7 +181,7 @@ namespace Spor.Modules
             var o = c.Opt;
             var fb = Batch(files); var db = Batch(drv);
             var bySha = new Dictionary<string, string>(Util.IC);
-            var pathsBySha = new Dictionary<string, List<string>>(Util.IC);   // aggressive whitelist: every path entry of a SHA1
+            var pathsBySha = new Dictionary<string, List<string>>(Util.IC);   // late whitelist: every path entry of a SHA1
             var win = new Dictionary<string, List<DateTime>>(Util.IC);
             int nopath = 0;
             foreach (var e in files)

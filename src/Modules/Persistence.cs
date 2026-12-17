@@ -778,12 +778,13 @@ namespace Spor.Modules
         static readonly Regex BrowserExe = new Regex(@"\\(CHROME|MSEDGE|BRAVE|VIVALDI|OPERA|FIREFOX)\.EXE$", Util.RX);
 
         /// <summary>
-        /// Aggressive whitelist (Aggr): a program a Run value, task or Startup item starts that needs no line of its own: on disk, no
-        /// flags, no side-loaded module, harmless arguments, not a browser (analysts delete Edge's AutoLaunch values), and either
-        /// trusted (Windows / Program Files, valid signature, not a LOLBin or interpreter) or a per-user app with its own signer
-        /// (Aggr.Pair: OneDrive, Zoom, ...).
+        /// Late whitelist (Aggr): a program a Run value, task or Startup item starts that needs no line of its own: on disk, no
+        /// flags, no side-loaded module, harmless arguments, not a browser (analysts delete Edge's AutoLaunch values), and a per-user
+        /// app with its own signer (Aggr.Pair, scope user-app: OneDrive, Zoom, ...). Not any trusted program (Windows / Program Files,
+        /// valid signature): in the -aggressive trial that hid signed PUPs and remote tools analysts remove (Web Companion's Run
+        /// value, IObit's tasks, an AnyDesk Startup shortcut, UrbanVPN).
         /// </summary>
-        bool AggrProgram(string prog, string args, List<string> fl, int modules)
+        internal static bool AggrProgram(Ctx c, string prog, string args, List<string> fl, int modules)
         {
             if (string.IsNullOrEmpty(prog) || !Rules.DrivePath.IsMatch(prog) || (fl != null && fl.Count > 0) || modules > 0) return false;
             if (BrowserExe.IsMatch(prog) || Aggr.StealerTarget(prog) || Rules.ArgsSuspicious(args)) return false;
@@ -791,12 +792,12 @@ namespace Spor.Modules
             {
                 var real = c.RealCase(prog);
                 if (!File.Exists(real)) return false;
-                return c.TrustedFile(real) || Aggr.Pair(real);
+                return Aggr.Pair(real);
             }
             catch { return false; }
         }
 
-        const string AggrTrusted = "entries that start a validly signed program in Windows / Program Files or a known per-user app";
+        const string AggrUserApp = "entries that start a known per-user app validly signed by its own signer";
 
         readonly HashSet<string> hiddenTasks = new HashSet<string>(Util.IC);
         readonly Dictionary<string, int> publisherTasks = new Dictionary<string, int>(Util.IC);
@@ -884,7 +885,7 @@ namespace Spor.Modules
                         var kind = k.Path.EndsWith(@"Policies\Explorer\Run", StringComparison.OrdinalIgnoreCase) ? "policy-run"
                                  : k.Path.EndsWith("RunOnce", StringComparison.OrdinalIgnoreCase) ? "runonce" : "run";
                         var progs = new List<string>();
-                        var same = new Dictionary<string, (int Row, List<string> Names)>(StringComparer.OrdinalIgnoreCase);   // aggressive: one line per command
+                        var same = new Dictionary<string, (int Row, List<string> Names)>(StringComparer.OrdinalIgnoreCase);   // late whitelist: one line per command
                         foreach (var n in names)
                         {
                             var cmd = Convert.ToString(key.GetValue(n)) ?? "";
@@ -912,12 +913,12 @@ namespace Spor.Modules
                                 else
                                 {
                                     same[norm] = (rt.Count - 1, new List<string>());
-                                    if (AggrProgram(prog, Cmd.Args(cmd), fl, mods.Count)) rt.Aggr(AggrTrusted);
+                                    if (AggrProgram(c, prog, Cmd.Args(cmd), fl, mods.Count)) rt.Aggr(AggrUserApp);
                                 }
                             }
                             if (Rules.Strong(fl).Count > 0) c.Find(t, $"Run entry {Rules.Fix(n)} = {c.File(prog)}", null, fl);   // time = key changed
                         }
-                        // aggressive: the values a hidden same-command line had, on the line that stays (fixlists delete each value by name)
+                        // late whitelist: the values a hidden same-command line had, on the line that stays (fixlists delete each value by name)
                         if (Aggr.Hide)
                             foreach (var kv in same.Values.Where(v => v.Names.Count > 0))
                                 foreach (var chunk in Log.Chunks(kv.Names)) rt.MoreAt(kv.Row, "same command", chunk);
@@ -986,7 +987,7 @@ namespace Spor.Modules
             ev.Reverse();   // the newest are read (up to the limit), listed oldest first
             c.Out.Sub("Services installed in the last " + c.Opt.Days + " days (System event 7045)" + (Rules.Whitelist ? ", except signed programs in trusted locations" : ""));
             var it = new Table("@time", "[kind", "account", "!status", "<flags", "*service", ">program");
-            var installs = new Dictionary<string, (int Row, int More, DateTime? Last)>(StringComparer.OrdinalIgnoreCase);   // aggressive: repeats
+            var installs = new Dictionary<string, (int Row, int More, DateTime? Last)>(StringComparer.OrdinalIgnoreCase);   // late whitelist: repeats
             // one service installed again and again with a new file name in one folder: the newest install stands for them all
             var fold = FoldRenamedInstalls(ev.Select(e => (Ev.P(e, 0), Cmd.Program(Ev.P(e, 1), c.WinDir))).ToList());
             for (int i = 0; i < ev.Count; i++)
@@ -1193,9 +1194,9 @@ namespace Spor.Modules
                         Why.Add(name, HiddenTaskFlag, "task set to hidden, runs a program that is not trusted");
                     }
                     var strongFl = Rules.Strong(taskFl);
-                    // aggressive: a task (not hidden) whose every action starts a trusted program or a per-user app (updaters: OneDrive, Zoom, ...)
+                    // late whitelist: a task (not hidden) whose every action starts a per-user app (updaters: OneDrive, Zoom, ...)
                     string taskAggr = Aggr.On && !hidden && acts.Count > 0 && taskFl.Count == 0 && !more.Any(m => m.StartsWith("module: ", StringComparison.Ordinal))
-                                      && acts.All(a => AggrProgram(a.Prog, a.Args, a.Fl, 0)) ? AggrTrusted : null;
+                                      && acts.All(a => AggrProgram(c, a.Prog, a.Args, a.Fl, 0)) ? AggrUserApp : null;
                     trows.Add((fi.CreationTimeUtc, new[] { Log.T(fi.CreationTimeUtc), "task", changed ? Log.T(fi.LastWriteTimeUtc) : "-", Rules.FlagCol(taskFl),
                                                            Rules.Fix(name) }, more, taskAggr));
                     // the events without the task's flags: its SUMMARY line is the finding below (one line, not two)
@@ -1391,7 +1392,7 @@ namespace Spor.Modules
                         stt.More("target", Log.Item(pf.Path, pf.Status, ta.Length > 0 ? "arguments " + Rules.Fix(ta) : null, Rules.FlagCol(fl)));
                         var mods = Modules(prog);
                         foreach (var m in mods) stt.More("module", m);
-                        if (Aggr.On && Rules.Flags(f.FullName).Count == 0 && AggrProgram(prog, ta, fl, mods.Count)) stt.Aggr(AggrTrusted);
+                        if (Aggr.On && Rules.Flags(f.FullName).Count == 0 && AggrProgram(c, prog, ta, fl, mods.Count)) stt.Aggr(AggrUserApp);
                         if (Rules.Strong(fl).Count > 0 || fl.Contains("!lolbin"))
                         {
                             // a shortcut that starts a Windows tool (mshta, rundll32, ...): at least context, when nothing else flags it

@@ -382,7 +382,7 @@ namespace Spor.Modules
             return null;
         }
 
-        // aggressive whitelist (Aggr): loaded files that are noise on top of Harmless
+        // late whitelist (Aggr): loaded files that are noise on top of Harmless
         static readonly Regex PyEngine = new Regex(@"\.(PY|PYC|PYO|RPY|RPYC|RPYM)$", O);
         static readonly Regex PyEngineFolder = new Regex(@"^\\(RENPY|LIB\\PYTHON[\d.]*)\\", O);
         static readonly Regex RenPyLauncher = new Regex(@"\\LIB\\(PY\d?-)?WINDOWS-[^\\]+$", O);   // Ren'Py's real exe: <game>\lib\py3-windows-x86_64\
@@ -394,7 +394,7 @@ namespace Spor.Modules
         static readonly Regex AppRootRx = new Regex(@"^[A-Z]:\\(PROGRAM FILES( \(X86\))?|PROGRAMDATA|USERS\\[^\\]+\\APPDATA\\(LOCAL|ROAMING)(\\PROGRAMS)?)\\(MICROSOFT\\)?[^\\]+\\", O);
 
         /// <summary>
-        /// (pure) Which kind of aggressive-whitelist noise a loaded file can be, by its path and the loader's path; LoadedAggr checks
+        /// (pure) Which kind of late-whitelist noise a loaded file can be, by its path and the loader's path; LoadedAggr checks
         /// the signatures. "python": Ren'Py / Python engine files in the game's renpy\ or lib\pythonX\ (not site-packages); "winre":
         /// the WinRE image Windows servicing mounts; "crx": a browser unpacking an extension; "unpack": a .NET single-file program's or
         /// a PyInstaller program's own files in Temp; "app": an exe / dll / node in the loader's own app folder.
@@ -427,7 +427,7 @@ namespace Spor.Modules
         internal static bool LureRuntime(string program) => Rules.DropLocation(program) || Names.IsLure(program);
 
         /// <summary>
-        /// Why the aggressive whitelist hides a loaded file (Aggr), or null. Never a flagged file; the loader is validly signed for
+        /// Why the late whitelist hides a loaded file (Aggr), or null. Never a flagged file; the loader is validly signed for
         /// "winre", "crx" (by a well-known publisher) and "app" (no drop location, no random-named folder; the loaded file validly
         /// signed too, a deleted one only when an update replaced it). "python" and "unpack" stay listed when the loaded file is
         /// flagged; the program itself is listed by the timeline either way.

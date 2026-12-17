@@ -117,7 +117,6 @@ namespace Spor
         public static string Run(Options o, Action<string, int, int> progress)
         {
             Rules.Whitelist = o.Whitelist;
-            Rules.Aggressive = o.Whitelist && o.Aggressive;
             Signature.Reset();   // a new scan in the same window must not reuse old results
             Why.Clear();
             Rules.ExtraNoise = o.ExtraNoise ?? "";
@@ -169,9 +168,9 @@ namespace Spor
                 Summary(c, log, rows);
                 Append(log, timeline);
                 foreach (var s in sections) Append(log, s);
-                // the aggressive whitelist's marks, now that every module's findings are known: decided before FILES (which lists a
-                // file only marked lines name with a mark itself), FILES' own marks after it; hidden (-aggressive) at the very end, so
-                // FILES sees every line in both modes
+                // the late whitelist's marks (Aggr), now that every module's findings are known: decided before FILES (which lists a
+                // file only marked lines name with a mark itself), FILES' own marks after it; hidden at the very end, so FILES sees
+                // every line
                 var keep = AggrKeep(c, log.Lines);
                 Aggr.Finish(log.Lines, 0, keep, false, final: false);
                 int filesStart = log.Lines.Count;
@@ -198,7 +197,7 @@ namespace Spor
         }
 
         /// <summary>
-        /// When a line the aggressive whitelist marked stays marked (Aggr.Finish): not when it names a file another module flagged
+        /// When a line the late whitelist marked stays marked (Aggr.Finish): not when it names a file another module flagged
         /// (Ctx.MarksOf: Defender detected it, it is in a Defender exclusion, ...), a file SUMMARY names, or a file in the folder of
         /// one SUMMARY names outside Windows / Program Files (masq.txt next to a detected RobRunAIO.exe; a lure's notes in Downloads).
         /// </summary>
@@ -268,7 +267,7 @@ namespace Spor
             log.W($"Run by:    {Environment.UserName}{(admin ? " (administrator)" : "  -- NOT AS ADMINISTRATOR: most results are missing --")}");
             if (Native.MachineSid() is string msid) log.W($"Machine SID: {msid}");
             log.W($"Users:     {string.Join(", ", c.Profiles.Select(p => p.User))}");
-            log.W($"Options:   last {o.Days} days, whitelist {(Rules.Aggressive ? "aggressive" : Rules.Whitelist ? "on" : "OFF (everything shown)")}{(Rules.ExtraNoise.Length > 0 ? ", extra noise " + Rules.ExtraNoise : "")}, " +
+            log.W($"Options:   last {o.Days} days, whitelist {(Rules.Whitelist ? "on" : "OFF (everything shown)")}{(Rules.ExtraNoise.Length > 0 ? ", extra noise " + Rules.ExtraNoise : "")}, " +
                   (o.NoHash ? "no hashes" : o.Algo + " hashes of files up to " + o.MaxMB + " MB") +
                   (o.Modules != null ? ", only " + string.Join(", ", Selected(o).Select(m => m.Id)) : ", profile " + (ProfileModules(o.Profile) != null ? o.Profile.ToLowerInvariant() : "default")) +
                   (Autodetect.Patterns.Source != "built in" ? ", autodetect patterns from " + Autodetect.Patterns.Source : "") +
@@ -619,7 +618,7 @@ namespace Spor
         }
 
         /// <summary>
-        /// Aggressive whitelist (Aggr) on timeline lines without flags: files in updater staging folders (Rules.InUpdaterStaging), and
+        /// Late whitelist (Aggr) on timeline lines without flags: files in updater staging folders (Rules.InUpdaterStaging), and
         /// bursts of new executables an app updater writes: BurstMin or more NEW-only lines within BurstSpan in one app folder two levels
         /// below AppData / ProgramData (no drop location, no random-named folder), each validly signed by the same signer, without
         /// details (no zone, no download). Text events bring their reason along (TEvent.Aggr).
@@ -1042,7 +1041,7 @@ namespace Spor
             @"|\\\$RECYCLE\.BIN\\[^\\]+\\\$I[^\\]+$", Util.RX);
 
         /// <summary>
-        /// (pure) Why the aggressive whitelist leaves a FILES entry out, or null: a file only lines -aggressive hides name, or a plain
+        /// (pure) Why the late whitelist leaves a FILES entry out, or null: a file only lines the late whitelist hides name, or a plain
         /// data file. Never a flagged file (path flags, marks such as a Defender detection, LOLBin copy), a random-looking name or
         /// folder, and never a file no line names at all: a module checked it for a reason (random-named files in System32\drivers).
         /// </summary>
@@ -1080,7 +1079,7 @@ namespace Spor
             if (Rules.Whitelist)
             {
                 shown = ShownFiles(Aggr.WithoutSentinels(log.Lines), all);
-                shownUnmarked = ShownFiles(Aggr.Unmarked(log.Lines), all);   // aggressive: what stays when marked records go
+                shownUnmarked = ShownFiles(Aggr.Unmarked(log.Lines), all);   // late whitelist: what stays when marked records go
                 // an app execution alias shows the program it starts (its status is that program's)
                 foreach (var (alias, target) in c.AliasTargets())
                 {

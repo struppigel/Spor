@@ -269,7 +269,7 @@ namespace Spor.Modules
         }
 
         /// <summary>
-        /// Aggressive whitelist (Aggr) for a SRUM program, or null: updater staging folders (Aggr.Staging); a known per-user app with
+        /// Late whitelist (Aggr) for a SRUM program, or null: updater staging folders (Aggr.Staging); a known per-user app with
         /// its own signer (Aggr.Pair); a program validly signed by a well-known publisher in an installed program's folder (Uninstall
         /// keys), outside drop locations and random-named folders, not a LOLBin or interpreter. Never by signer alone: sideload kits
         /// run Adobe-signed hosts from made-up folders. Never a deleted file other than in staging folders.

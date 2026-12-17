@@ -21,7 +21,7 @@ namespace Spor.Modules
         // types worth listing with the whitelist on: executables, scripts, archives, disk images, Office files with macros, shortcuts
         static readonly Regex Risky = new Regex(@"\.(exe|dll|scr|com|pif|cpl|sys|msi|msp|msc|msix|appx|appinstaller|application|appref-ms|bat|cmd|ps1|psm1|vbs|vbe|js|jse|jsc|wsf|wsh|wsc|sct|hta|py|pyw|au3|a3x|ahk|jar|jnlp|lnk|url|rdp|library-ms|search-ms|settingcontent-ms|scf|iqy|slk|xll|xlam|zip|rar|7z|cab|iso|img|vhd|vhdx|tar|gz|tgz|xz|bz2|zst|lzh|arj|uue|ace|docm|dotm|xlsm|pptm|ppam|one|chm|svg|htm|html|mht|reg)$", Util.RX);
         static readonly Regex Docs = new Regex(@"\.(pdf|doc|docx|xls|xlsx|ppt|pptx|rtf|odt|txt)$", Util.RX);
-        // aggressive whitelist (Aggr): opened documents (not rtf: exploit documents), Nexus Mods archives
+        // late whitelist (Aggr): opened documents (not rtf: exploit documents), Nexus Mods archives
         static readonly Regex WebDocs = new Regex(@"\.(pdf|doc|docx|xls|xlsx|ppt|pptx|odt|txt|csv)$", Util.RX);
         static readonly Regex NexusMod = new Regex(@"\.(zip|rar|7z)$", Util.RX);
         static readonly Regex NexusCdn = new Regex(@"(^|\.)nexus-cdn\.com$", Util.RX);
@@ -195,7 +195,7 @@ namespace Spor.Modules
             // The user is a tag of its own ("[anna] [Brave]"), never inside the browser's brackets.
             var dlt = new Table("@time", "[user", "[browser", "!status", "<flags", "*file");
             var keptSeen = new HashSet<string>(Util.IC);
-            var dlSeen = new HashSet<string>(Util.IC);   // aggressive: the same file from the same host again
+            var dlSeen = new HashSet<string>(Util.IC);   // late whitelist: the same file from the same host again
             foreach (var r in rows.OrderBy(r => r.T))
             {
                 if (r.Fl.Contains(KeptFlag))

@@ -143,7 +143,7 @@ namespace Spor.Modules
                 var f = c.F(path);
                 var (cl, args) = CommandOrArgs(new[] { p.Path, path }, Util.Clip(p.CommandLine));
                 t.Add(Log.T(p.Created), p.Pid.ToString(), f.Path, f.Status, ChainText(chain, wmi, p.Created, c.ProcessStarts), Rules.Fix(cl), Rules.Fix(args), Rules.FlagCol(flags));
-                // aggressive whitelist: an app's own unsigned modules (plugins next to an unsigned program in its folder), an Electron
+                // late whitelist: an app's own unsigned modules (plugins next to an unsigned program in its folder), an Electron
                 // app's helper processes (the same program started by itself with --type=)
                 bool plainApp = Aggr.On && flags.Count == 0 && hits.Count == 0 && !argsBad && !Rules.DropLocation(path) && !Names.RandomFolder(path)
                                 && !Rules.Lol.IsMatch(path) && !Rules.Interpreter.IsMatch(path) && c.MarksOf(path).Count == 0;

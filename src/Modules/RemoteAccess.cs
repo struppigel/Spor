@@ -36,7 +36,7 @@ namespace Spor.Modules
         void Found(DateTime? t, string text, string when = null) => c.Find(t, text, null, Rules.InfoFlag("!remote-access"));
 
         /// <summary>
-        /// Aggressive whitelist (Aggr) for a webcam / microphone use before the time window, or null: a program that is there and
+        /// Late whitelist (Aggr) for a webcam / microphone use before the time window, or null: a program that is there and
         /// trusted (Windows / Program Files, validly signed; a known per-user app; a well-known publisher's program in an installed
         /// app's folder), or a program that is gone now outside drop locations and random-named folders (old games, uninstalled apps).
         /// </summary>

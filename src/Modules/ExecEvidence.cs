@@ -369,7 +369,7 @@ namespace Spor.Modules
         }
 
         /// <summary>
-        /// Aggressive whitelist: a program that is gone because an update replaced it - the same file, validly signed, in a newer
+        /// Late whitelist: a program that is gone because an update replaced it - the same file, validly signed, in a newer
         /// version folder next to it (Ctx.Replacement: Discord app-1.0.9267 -> app-1.0.9268, WindowsApps package versions), not in a
         /// drop location or a random-named folder. Not for a LOLBin copy or an interpreter.
         /// </summary>

@@ -16,8 +16,8 @@ namespace Spor
 
         /// <summary>The module noise lists (scope "noise:&lt;module&gt;").</summary>
         public static readonly string[] NoiseModules = { "prefetch", "amcache", "exec", "files" };
-        static readonly string[] RegexScopes = { "staging", "script-noise", "breadcrumb", "aggr:staging", "webdav-host" };
-        static readonly string[] NameScopes = { "skip-dir", "stale-task", "locked-task", "script-task", "aggr:pair", "windows-folder" };
+        static readonly string[] RegexScopes = { "staging", "script-noise", "breadcrumb", "unpack-staging", "webdav-host" };
+        static readonly string[] NameScopes = { "skip-dir", "stale-task", "locked-task", "script-task", "user-app", "windows-folder" };
 
         /// <summary>A parsed whitelist file: the values of each scope, in file order.</summary>
         internal sealed class Data
@@ -59,10 +59,10 @@ namespace Spor
                     throw new FormatException($"whitelist line {no}: stale-task needs 'task => program'");
                 if (scope.Equals("script-task", StringComparison.OrdinalIgnoreCase) && StaleTask(value).Program == null)
                     throw new FormatException($"whitelist line {no}: script-task needs 'task => script'");
-                if (scope.Equals("aggr:pair", StringComparison.OrdinalIgnoreCase))
+                if (scope.Equals("user-app", StringComparison.OrdinalIgnoreCase))
                 {
                     var (rx, signer) = StaleTask(value);
-                    if (signer == null) throw new FormatException($"whitelist line {no}: aggr:pair needs 'regex => signer'");
+                    if (signer == null) throw new FormatException($"whitelist line {no}: user-app needs 'regex => signer'");
                     new Regex(rx, Util.RX);
                 }
                 if (!d.Scopes.TryGetValue(scope, out var l)) d.Scopes[scope] = l = new List<string>();
@@ -102,13 +102,13 @@ namespace Spor
         public static Regex WebDavHost => webDavHost ?? (webDavHost = new Regex(Joined(D, "webdav-host"), Util.RX));
 
         static Regex aggrStaging;
-        /// <summary>Aggressive whitelist: more updater staging folders (NETWORK), against the path without its drive.</summary>
-        public static Regex AggrStaging => aggrStaging ?? (aggrStaging = new Regex(Joined(D, "aggr:staging"), Util.RX));
+        /// <summary>Late whitelist: more updater staging folders (NETWORK), against the path without its drive.</summary>
+        public static Regex AggrStaging => aggrStaging ?? (aggrStaging = new Regex(Joined(D, "unpack-staging"), Util.RX));
 
         static List<(Regex Folder, string Signer)> aggrPairs;
-        /// <summary>Aggressive whitelist: per-user app folders (path without its drive) and the one signer of their programs.</summary>
+        /// <summary>Late whitelist: per-user app folders (path without its drive) and the one signer of their programs.</summary>
         public static List<(Regex Folder, string Signer)> AggrPairs =>
-            aggrPairs ?? (aggrPairs = D.Of("aggr:pair").Select(StaleTask).Select(x => (new Regex(x.Task, Util.RX), x.Program)).ToList());
+            aggrPairs ?? (aggrPairs = D.Of("user-app").Select(StaleTask).Select(x => (new Regex(x.Task, Util.RX), x.Program)).ToList());
 
         static HashSet<string> skipDirs, lockedTasks, windowsFolders;
         static Dictionary<string, string> staleTasks;

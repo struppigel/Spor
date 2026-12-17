@@ -106,8 +106,8 @@ namespace Spor
     {
         readonly string[] cols;
         readonly List<(string[] F, List<string> More)> rows = new List<(string[], List<string>)>();
-        readonly Dictionary<int, string> aggr = new Dictionary<int, string>();   // row index -> why -aggressive hides it
-        readonly Dictionary<(int Row, int More), string> aggrMore = new Dictionary<(int, int), string>();   // sub-lines -aggressive hides
+        readonly Dictionary<int, string> aggr = new Dictionary<int, string>();   // row index -> why the late whitelist hides it
+        readonly Dictionary<(int Row, int More), string> aggrMore = new Dictionary<(int, int), string>();   // sub-lines the late whitelist hides
 
         public Table(params string[] columns) { cols = columns; }
         public int Count => rows.Count;
@@ -120,8 +120,8 @@ namespace Spor
         }
 
         /// <summary>
-        /// The last record is noise the aggressive whitelist hides (Aggr): written with Aggr.Mark at the end of its first line, and
-        /// hidden with -aggressive (Aggr.Finish, which also keeps it when another module flagged one of its files). A record with a
+        /// The last record is noise the late whitelist hides (Aggr): written with Aggr.Mark at the end of its first line, and
+        /// hidden at the end of the scan (Aggr.Finish, which also keeps it when another module flagged one of its files). A record with a
         /// flag other than !lolbin is never marked (safety net).
         /// </summary>
         public void Aggr(string why) => AggrAt(rows.Count - 1, why);
@@ -136,10 +136,10 @@ namespace Spor
             aggr[index] = why;
         }
 
-        /// <summary>True if the last record is marked for the aggressive whitelist.</summary>
+        /// <summary>True if the last record is marked for the late whitelist.</summary>
         public bool LastMarked => rows.Count > 0 && aggr.ContainsKey(rows.Count - 1);
 
-        /// <summary>True if the last record has sub-lines and -aggressive hides all of them.</summary>
+        /// <summary>True if the last record has sub-lines and the late whitelist hides all of them.</summary>
         public bool LastMoreAllMarked
         {
             get
@@ -160,7 +160,7 @@ namespace Spor
         }
 
         /// <summary>
-        /// Continuation line for the last record; why != null: the aggressive whitelist hides it (see Aggr). The caller checks the
+        /// Continuation line for the last record; why != null: the late whitelist hides it (see Aggr). The caller checks the
         /// line's flags (a sub-line has no flags column).
         /// </summary>
         public void More(string key, string value, string why)
@@ -217,14 +217,14 @@ namespace Spor
         }
 
         /// <summary>
-        /// The table's lines. Records marked for the aggressive whitelist end in Aggr.Mark; a table with marks is put between
+        /// The table's lines. Records marked for the late whitelist end in Aggr.Mark; a table with marks is put between
         /// Aggr.Start and an Aggr.End line that carries the reasons in order. Aggr.Finish decides at the end of the scan, when
-        /// every module's findings are known, which marks stay, hides them with -aggressive and removes the two lines.
+        /// every module's findings are known, which marks stay, hides them and removes the two lines.
         /// </summary>
         static string Quote(string v) => "\"" + v + "\"";
 
         /// <summary>
-        /// A record's line. When its data would end in what looks like the aggressive whitelist's mark (a file "E:\Backup ~", a
+        /// A record's line. When its data would end in what looks like the late whitelist's mark (a file "E:\Backup ~", a
         /// detail "~"), the value that ends the line is written in double quotes, so " ~" at a line's end is always a mark.
         /// </summary>
         string Written(string[] f)

@@ -192,7 +192,7 @@ namespace Spor.Modules
             @"\.(MKV|MP4|AVI|MOV|WMV|M4V|WEBM|M2TS|MTS|MPG|MPEG|VOB|FLV|MP3|M4A|FLAC|WAV|OGG|OPUS|AAC|WMA|SRT|ASS|SSA|SUB|IDX|SUP|VTT|NFO|JPG|JPEG|PNG|GIF|BMP|WEBP|HEIC|TIF|TIFF|NEF|CR2|MPLS|CLPI|BDMV|BDJO|IFO|BUP)$", Util.RX);
 
         /// <summary>
-        /// Aggressive whitelist (Aggr) for a drive listing: plain media files (MediaFile), and plain folders whose listed contents are all
+        /// Late whitelist (Aggr) for a drive listing: plain media files (MediaFile), and plain folders whose listed contents are all
         /// such (or that are not entered: a fixed drive's root folders). Plain = not hidden or system, no invisible character or
         /// space / dot at the end of the name, no alternate data stream, no details, no flags. Executables, shortcuts, scripts,
         /// archives, disk images and autorun.inf are never media.
