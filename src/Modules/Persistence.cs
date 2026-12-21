@@ -442,14 +442,15 @@ namespace Spor.Modules
                 var fi = r.Info;
                 try
                 {
-                    foreach (var cmd in r.Commands) c.Observe("cmd", cmd, fi.LastWriteTimeUtc, $"{r.Kind} {f}: {Rules.Fix(Util.Clip(cmd))}");
-                    c.Observe("path", f, fi.LastWriteTimeUtc);
-                    bool recent = fi.LastWriteTimeUtc >= c.Since || fi.CreationTimeUtc >= c.Since;
+                    var (when, written) = HookTime(fi.CreationTimeUtc, fi.LastWriteTimeUtc, c.Since);
+                    foreach (var cmd in r.Commands) c.Observe("cmd", cmd, when, $"{r.Kind} {f}: {Rules.Fix(Util.Clip(cmd))}");
+                    c.Observe("path", f, when);
+                    bool recent = when >= c.Since;
 
                     bool unsigned = r.Program && !(Signature.Applies(f) && c.SignedOk(f));
                     var outside = recent && r.Hook ? r.Commands.Select(cmd => Cmd.Program(cmd, c.WinDir)).FirstOrDefault(p => RunsOutside(p, oem)) : null;
                     var (fl, reasons, listed) = Judge(r.Hook, r.TaskCopy && NamedBy(fi.Name, hookCommands),
-                        r.Reg && r.Where == "recovery" && ResetHooks.RestoresTask(r.Text), r.TooBig, recent, unsigned, outside, r.Commands);
+                        r.Reg && r.Where == "recovery" && ResetHooks.RestoresTask(r.Text), r.TooBig, recent, unsigned, outside, r.Commands, written);
                     if (!listed)
                     {
                         unlisted++;
@@ -463,7 +464,7 @@ namespace Spor.Modules
                     c.Event(fi.CreationTimeUtc, "RST", f, $"{r.Kind} created");
                     if ((fi.LastWriteTimeUtc - fi.CreationTimeUtc).TotalMinutes > 2) c.Event(fi.LastWriteTimeUtc, "RST", f, $"{r.Kind} changed");
                     if (fl.Count > 0)
-                        c.Find(fi.LastWriteTimeUtc, $"{r.Kind}: {st.Path}" + (st.Status != "-" ? $" [{st.Status}]" : ""),
+                        c.Find(when, $"{r.Kind}: {st.Path}" + (st.Status != "-" ? $" [{st.Status}]" : ""),
                                string.Join("; ", reasons), fl, r.More.Where(m => m.Key == "command" || m.Key == "decoded" || m.Key == "script").ToList());
                 }
                 catch (Exception e) { c.Err.Add(f + ": " + e.Message); }
@@ -579,6 +580,13 @@ namespace Spor.Modules
         }
 
         /// <summary>
+        /// (pure) When a hook was written, and how the log says it: its last change; its creation when only that is in the time window (a
+        /// PC maker's update copies its files with their old modification times: Lenovo's udcdriver).
+        /// </summary>
+        internal static (DateTime When, string Text) HookTime(DateTime created, DateTime changed, DateTime since) =>
+            changed < since && created >= since ? (created, $"created in the time window (file last changed {Log.T(changed)})") : (changed, "written in the time window");
+
+        /// <summary>
         /// (pure) The flags, reasons and whether a file is listed. Evidence (!reset-hook): its commands run code or restore a task or
         /// registry values (ResetHooks.Reasons), a task copy a hook script uses, a .reg file that restores a task, a padded hook, a hook
         /// written in the time window that starts a program outside Windows and Program Files, a new program that is not validly signed.
@@ -587,18 +595,18 @@ namespace Spor.Modules
         /// signed (a factory copy of C: holds hundreds of old, signed files).
         /// </summary>
         internal static (List<string> Flags, List<string> Reasons, bool Listed) Judge(bool hook, bool namedTaskCopy, bool regRestores,
-            bool tooBig, bool recent, bool unsigned, string outsideProgram, IEnumerable<string> commands)
+            bool tooBig, bool recent, bool unsigned, string outsideProgram, IEnumerable<string> commands, string written = "written in the time window")
         {
             var reasons = ResetHooks.Reasons(commands);
             if (namedTaskCopy) reasons.Add("copy of a scheduled task that a reset or setup script uses");
             if (regRestores) reasons.Add("registry file that restores a scheduled task");
             // padded beyond what Spor reads: what follows the part read is unknown
             if (tooBig) reasons.Add($"larger than {ResetHooks.MaxText / 1024 / 1024} MB (padded?): only its start was read");
-            if (recent && hook && !string.IsNullOrEmpty(outsideProgram)) reasons.Add("written in the time window; starts " + Rules.Fix(outsideProgram));
+            if (recent && hook && !string.IsNullOrEmpty(outsideProgram)) reasons.Add(written + "; starts " + Rules.Fix(outsideProgram));
             if (recent && unsigned) reasons.Add("new program that is not validly signed");
             var fl = reasons.Count > 0 ? new List<string> { ResetHooks.HookFlag }
                    : recent && hook ? new List<string> { ResetHooks.ConfigFlag } : new List<string>();
-            if (recent && hook && reasons.Count == 0) reasons.Add("written in the time window");
+            if (recent && hook && reasons.Count == 0) reasons.Add(written);
             return (fl, reasons, hook || recent || unsigned);
         }
 

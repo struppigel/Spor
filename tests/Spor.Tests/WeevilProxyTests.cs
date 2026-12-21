@@ -418,6 +418,12 @@ namespace Spor.Tests
             var (fl, why, _) = Persistence.Judge(true, false, false, false, true, false, null, new[] { "xcopy C:\\Windows\\x C:\\y" });
             Assert.Equal(new[] { ResetHooks.ConfigFlag }, fl);
             Assert.Equal(new[] { "written in the time window" }, why);
+            // copied by an update with its old modification time: the creation is what happened in the window
+            var since = new System.DateTime(2026, 11, 21, 0, 0, 0, System.DateTimeKind.Utc);
+            System.DateTime created = since.AddDays(17), changed = since.AddDays(-32);
+            Assert.Equal((created, "created in the time window (file last changed 2026-10-20 00:00:00)"), Persistence.HookTime(created, changed, since));
+            Assert.Equal((created, "written in the time window"), Persistence.HookTime(changed, created, since));
+            Assert.Equal((changed, "written in the time window"), Persistence.HookTime(changed, changed, since));
             (fl, why, _) = Persistence.Judge(true, false, false, false, true, false, @"C:\ProgramData\Guard\loader.exe", new[] { @"C:\ProgramData\Guard\loader.exe" });
             Assert.Equal(new[] { ResetHooks.HookFlag }, fl);
             Assert.Contains(why, w => w.Contains(@"C:\ProgramData\Guard\loader.exe"));

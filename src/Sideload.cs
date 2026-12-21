@@ -132,10 +132,10 @@ namespace Spor
             new PeFile(p, () => { var sg = Signature.Check(p); return (sg.Valid, sg.Signer, sg.Status); }, () => Signature.Names(p).Original, () => Pe.Read(p));
 
         /// <summary>
-        /// The side-loaded DLLs of a program on disk, once per program and scan. Each DLL goes to the SUMMARY once (c.Find).
-        /// Callers add the flag and details to their own lines (Files) or call Events (Persistence, Processes).
+        /// The side-loaded DLLs of a program on disk, checked once per program and scan, without a finding (Usb decides per place on the
+        /// drive whether a hit is one).
         /// </summary>
-        public static List<SideloadHit> For(Ctx c, string host)
+        public static List<SideloadHit> Look(Ctx c, string host)
         {
             if (string.IsNullOrEmpty(host) || !Rules.DrivePath.IsMatch(host) || !host.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return new List<SideloadHit>();
             host = c.RealCase(host);
@@ -158,8 +158,17 @@ namespace Spor
                 }
             }
             catch (Exception e) { c.Err.Add("side-loading check of " + host + ": " + e.Message); }
-            c.Sideloads[host] = hits;
-            if (hits.Count > 0)
+            return c.Sideloads[host] = hits;
+        }
+
+        /// <summary>
+        /// Look, and the program goes to the SUMMARY once (c.Find). Callers add the flag and details to their own lines (Files) or call
+        /// Events (Persistence, Processes).
+        /// </summary>
+        public static List<SideloadHit> For(Ctx c, string host)
+        {
+            var hits = Look(c, host);
+            if (hits.Count > 0 && c.SideloadsFound.Add(hits[0].Host.Path))
             {
                 // one SUMMARY line per program (a program with its ffmpeg and openssl DLLs is one finding), the DLLs on dll: sub-lines;
                 // time = the oldest DLL created
@@ -176,7 +185,7 @@ namespace Spor
                 var first = hits[0];
                 var signer = string.IsNullOrEmpty(first.Host.Signer) ? "" : $" (signed by {first.Host.Signer})";
                 var names = string.Join(", ", hits.Select(h => h.Dll.Name).Distinct(Util.IC));
-                c.Find(t, $"DLL side-loading: {c.File(host)}{signer}", $"side-loads {names}", new List<string> { Flag }, more);
+                c.Find(t, $"DLL side-loading: {c.File(first.Host.Path)}{signer}", $"side-loads {names}", new List<string> { Flag }, more);
             }
             return hits;
         }

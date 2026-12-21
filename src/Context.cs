@@ -60,6 +60,12 @@ namespace Spor
         public string Known;    // Autodetect: "known malware <family>: <note>", first in the line's details
         public int? Pid;        // process events (PROC, 4688, SYSMON): different processes of one program stay apart when flagged
         public string Aggr;     // text events: why the late whitelist hides the timeline line (Aggr), else null
+        /// <summary>
+        /// A file one line of its folder stands for, or that is left out (Timestomp's deleted files): Autodetect, the marks and the
+        /// checks across modules see it, the timeline writes it only when it says more (Scanner.Unfolded).
+        /// </summary>
+        public bool Folded;
+        public bool Noise;      // Windows' own file (DISM's in Temp, staging folders): folded, and no drop for the ClickFix checks
     }
 
     /// <summary>Shared state: options, users and hives, timeline, findings, file display and hashes.</summary>
@@ -121,6 +127,8 @@ namespace Spor
 
         /// <summary>Side-loading results per host program (Sideload.For), so each program is checked once per scan.</summary>
         public readonly Dictionary<string, List<SideloadHit>> Sideloads = new Dictionary<string, List<SideloadHit>>(Util.IC);
+        /// <summary>Host programs whose side-loading is in the SUMMARY already (Sideload.For).</summary>
+        public readonly HashSet<string> SideloadsFound = new HashSet<string>(Util.IC);
         /// <summary>Side-loading details already on a timeline line (Sideload.Claim), so no line gets them twice.</summary>
         public readonly HashSet<string> SideloadLines = new HashSet<string>(Util.IC);
 
@@ -331,6 +339,12 @@ namespace Spor
             }
             return lolbinCopies[key] = Rules.LolbinCopy(real, orig, sig, hidden);
         }
+
+        /// <summary>
+        /// Programs and installers (.exe, .msi) NEW FILES found in drop locations, also the ones a folder's line stands for: REMOTE ACCESS
+        /// looks for remote access tools among them.
+        /// </summary>
+        public readonly List<string> NewPrograms = new List<string>();
 
         /// <summary>Files NEW FILES flagged !timestomped (old times, written in the window): TIMESTOMPING lists them too.</summary>
         public readonly List<(string Path, DateTime Created, DateTime Modified, DateTime Changed)> Backdated = new List<(string, DateTime, DateTime, DateTime)>();

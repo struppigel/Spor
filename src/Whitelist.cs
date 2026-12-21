@@ -16,8 +16,8 @@ namespace Spor
 
         /// <summary>The module noise lists (scope "noise:&lt;module&gt;").</summary>
         public static readonly string[] NoiseModules = { "prefetch", "amcache", "exec", "files" };
-        static readonly string[] RegexScopes = { "staging", "script-noise", "breadcrumb", "unpack-staging", "webdav-host" };
-        static readonly string[] NameScopes = { "skip-dir", "stale-task", "locked-task", "script-task", "user-app", "windows-folder" };
+        static readonly string[] RegexScopes = { "staging", "script-noise", "breadcrumb", "unpack-staging", "webdav-host", "top-file" };
+        static readonly string[] NameScopes = { "skip-dir", "stale-task", "locked-task", "script-task", "user-app", "windows-folder", "top-folder" };
 
         /// <summary>A parsed whitelist file: the values of each scope, in file order.</summary>
         internal sealed class Data
@@ -97,6 +97,10 @@ namespace Spor
         /// <summary>NEW FILES: folders of empty marker files.</summary>
         public static Regex Breadcrumb => breadcrumb ?? (breadcrumb = new Regex(Joined(D, "breadcrumb"), Util.RX));
 
+        static Regex topFile;
+        /// <summary>NEW FILES: harmless files of other types right in AppData\Local, AppData\Roaming and ProgramData, against the path without its drive.</summary>
+        public static Regex TopFile => topFile ?? (topFile = new Regex(Joined(D, "top-file"), Util.RX));
+
         static Regex webDavHost;
         /// <summary>CLICKFIX: hosts of WebDAV shares that are normal (SharePoint, OneDrive), against the host name only.</summary>
         public static Regex WebDavHost => webDavHost ?? (webDavHost = new Regex(Joined(D, "webdav-host"), Util.RX));
@@ -110,7 +114,9 @@ namespace Spor
         public static List<(Regex Folder, string Signer)> AggrPairs =>
             aggrPairs ?? (aggrPairs = D.Of("user-app").Select(StaleTask).Select(x => (new Regex(x.Task, Util.RX), x.Program)).ToList());
 
-        static HashSet<string> skipDirs, lockedTasks, windowsFolders;
+        static HashSet<string> skipDirs, lockedTasks, windowsFolders, topFolders;
+        /// <summary>NEW FILES: product folders right in AppData and ProgramData whose names look random (G HUB).</summary>
+        public static HashSet<string> TopFolders => topFolders ?? (topFolders = new HashSet<string>(D.Of("top-folder"), Util.IC));
         static Dictionary<string, string> staleTasks;
         /// <summary>NEW FILES: folder names not searched.</summary>
         public static HashSet<string> SkipDirs => skipDirs ?? (skipDirs = new HashSet<string>(D.Of("skip-dir"), Util.IC));

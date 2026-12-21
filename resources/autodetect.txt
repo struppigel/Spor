@@ -101,6 +101,8 @@ cmd	/powershell.*(?-i:JAB)[A-Za-z0-9+/]{16,}/ key=jab	PowerShell loader	base64 P
 cmd	/mshta(\.exe)?"?\s+"?https?:\/\// key=mshta	mshta loader	mshta runs a web page (ClickFix, CountLoader)	C:\WINDOWS\system32\mshta.exe https://example.com/x	6215
 path	/\\AppData\\Local\\[A-Za-z0-9]{10,12}\\host\.(bat|ps1)$/ key=\host.	ClickFix cmd loader	host.bat / host.ps1 in a random AppData\Local folder (a ClickFix command pasted into cmd)	C:\Users\anna\AppData\Local\6UCImeuKY2c\host.bat	28379,28380
 path	/\\AppData\\Local\\Temp\\Z\d{3}\.ps1$/ key=\temp\z	ClickFix cmd loader	Temp\Z + 3 digits .ps1 (the script a ClickFix command pasted into cmd downloads with curl)	C:\Users\anna\AppData\Local\Temp\Z308.ps1	0
+path	/\\AppData\\Local\\ifwf\.e4$/ key=\ifwf.e4	ClickFix cmd loader	data file next to host.bat (probably the encrypted payload)	C:\Users\anna\AppData\Local\ifwf.e4	21629,29564,29568
+path	/\\AppData\\Local\\(?-i:jaw9Bytr4W|Svie24xHm5|4UUZEw|3fKGSS|ql2vj)\.png$/ key=.png	ClickFix cmd loader	32 or 64 bytes named like an image next to host.bat (the names recur on many PCs)	C:\Users\anna\AppData\Local\jaw9Bytr4W.png	19751,19752,19753,26743,29569,29570
 cmd	*qqbkagqalqbnahaauabyaguazgblahiazqbuagmazqag	PowerShell loader	base64 Add-MpPreference (Defender exclusion)	powershell -enc QQBkAGQALQBNAHAAUAByAGUAZgBlAHIAZQBuAGMAZQAgAC0ARQB4AGMA	83,11782,11783
 task	/\{(\d{6,10})-\1\}$/	PowerShell loader	task name + {N-N} (AES PowerShell loader)	\MicrosoftEdgeUpdateTaskMachineCoreb{1795992834-1795992834}	15212,15213,15232,15233
 run	=Windows PowerShell v1.0	PowerShell loader	Run entry named like PowerShell	Windows PowerShell v1.0	14,5785,6565
@@ -137,6 +139,13 @@ task	=\console_zero	DirtyBulk	HIGHREPS downloader task (at logon, highest privil
 path	*\system32\console_zero.exe	DirtyBulk	HIGHREPS downloader	C:\Windows\System32\console_zero.exe	0
 path	/\\rootdir\\x\d{6}\.(vbs|bat|dat)$/ key=\rootdir\x	DirtyBulk	USB worm set (USB drive root and %SystemRoot%\rootdir)	E:\rootdir\x135682.vbs	0
 path	*\windows \system32\printui.	DirtyBulk	DIRTYBULK side-loaded by printui.exe in a lookalike System32 (Windows with a trailing space)	C:\Windows \System32\printui.dll	0
+
+# HIUPAN / U2DiskWatch (USB worm of Earth Preta / Mustang Panda, Trend Micro September 2024, MITRE S1230): a signed USB Network Gate program
+# (UsbConfig.exe) side-loads u2ec.dll. On the PC in ProgramData\Intel\_\ with a Run entry, on the drive in the root and in nested "_" folders.
+# USB Network Gate has an u2ec.dll of its own: only where the product does not put it.
+path	*\programdata\intel\_\	HIUPAN	install folder of the USB worm	C:\ProgramData\Intel\_\UsbConfig.exe	29304
+path	/^[a-z]:\\(?:ProgramData\\(?!Eltima|Electronic Team)(?:[^\\]+\\)*|(?:_+\\)*)u2ec\.dll$/ key=\u2ec.dll	HIUPAN	worm DLL, side-loaded by UsbConfig.exe	E:\u2ec.dll	0
+path	*:\_\_\_\_\	HIUPAN	nested "_" folders on a USB drive with the worm's copy	E:\_\_\_\_\_\_\_\_\UsbConfig.exe	0
 
 # Proxyware
 path	*\diagnosticsnet\	Proxyware	proxyware / browser injector folder (DiagnosticsNET)	C:\ProgramData\DiagnosticsNET\x.exe	82,19117,19119

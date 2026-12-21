@@ -132,11 +132,20 @@ namespace Spor.Modules
                 t.More("signal", "written in the time window with older times (NEW FILES)");
             }
             t.WriteTo(c.Out);
-            ShortLivedFiles(gone);
+            ShortLivedFiles(c, gone);
         }
 
-        /// <summary>At most this many created-and-deleted files are listed (and put on the timeline), the newest.</summary>
-        const int ShortLivedMax = 40;
+        /// <summary>At most this many lines of created-and-deleted files (a folder's files are one line), the newest.</summary>
+        internal const int ShortLivedMax = 40;
+        /// <summary>At most this many files that always keep a line of their own (KeepsLine), the newest.</summary>
+        internal const int ShortLivedOwnMax = 200;
+        /// <summary>
+        /// More DLLs of one folder than ShortLivedPer are one line; its programs and scripts too when they are more than ShortLivedPrograms
+        /// (an unpacked toolkit). At most ShortLivedNames of the names are written.
+        /// </summary>
+        const int ShortLivedPer = 4, ShortLivedPrograms = 10, ShortLivedNames = 20;
+        /// <summary>A longer pause between two files of a folder starts a new line.</summary>
+        static readonly TimeSpan ShortLivedPause = TimeSpan.FromHours(1);
 
         /// <summary>PowerShell's AppLocker test scripts: created and deleted at every start of PowerShell.</summary>
         static readonly Regex PolicyTest = new Regex(@"\\__PSScriptPolicyTest_[^\\]*$", Util.RX);
@@ -168,25 +177,267 @@ namespace Spor.Modules
             return Files.ReadsContent(path, 0);
         }
 
-        /// <summary>Programs and scripts created and deleted again (ShortLived): a subsection, and USN timeline lines the ClickFix checks read.</summary>
-        void ShortLivedFiles(List<(DateTime Created, DateTime Deleted, string Path)> gone)
+        /// <summary>A file right in one of these folders keeps its own line: where droppers put a payload.</summary>
+        static readonly Regex TopOfDrop = new Regex(@"\\(AppData\\(Local|Roaming|LocalLow)|ProgramData|Downloads|Desktop|Users\\Public)\\[^\\]+$", Util.RX);
+
+        /// <summary>(pure) A deleted file that is never folded nor cut by ShortLivedMax: right in a drop folder, or with a strong flag of its own.</summary>
+        internal static bool KeepsLine(string path) => TopOfDrop.IsMatch(path ?? "") || Rules.Strong(Rules.Flags(path)).Count > 0;
+
+        /// <summary>DISM (also Disk Cleanup, PowerShell's Dism module) copies itself to Temp\GUID\, runs DismHost.exe there and deletes the folder.</summary>
+        static readonly Regex DismFolder = new Regex(@"^(.*\\Temp\\[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12})\\([^\\]+)$", Util.RX);
+        static readonly HashSet<string> DismNames = new HashSet<string>(Util.IC)
         {
-            var list = gone.Where(g => g.Created >= c.Since).GroupBy(g => g.Path + "|" + g.Created.Ticks, Util.IC).Select(g => g.First())
-                           .OrderByDescending(g => g.Created).ToList();
+            "AppxProvider.dll", "AssocProvider.dll", "CbmrProvider.dll", "CbsProvider.dll", "DismCore.dll", "DismCorePS.dll", "DismHost.exe",
+            "DismProv.dll", "DmiProvider.dll", "EdgeProvider.dll", "FfuProvider.dll", "FolderProvider.dll", "GenericProvider.dll",
+            "IBSProvider.dll", "ImagingProvider.dll", "IntlProvider.dll", "LogProvider.dll", "MsiProvider.dll", "MsuProvider.dll",
+            "OSProvider.dll", "OfflineSetupProvider.dll", "ProvProvider.dll", "RecoveryProvider.dll", "ServicingCommon.dll",
+            "SetupPlatformProvider.dll", "SmiProvider.dll", "SysprepProvider.dll", "TransmogProvider.dll", "UnattendProvider.dll",
+            "VhdProvider.dll", "WimProvider.dll", "WinCsProvider.dll",
+        };
+
+        /// <summary>The base image of Windows Sandbox and containers: copies of WinSxS files.</summary>
+        static readonly Regex ContainerLayers = new Regex(@"^[a-z]:\\ProgramData\\Microsoft\\Windows\\Containers\\Layers\\", Util.RX);
+
+        static readonly Regex[] GoneFolders =
+        {
+            new Regex(@"^(.*?\\\$?Recycle\.Bin\\S-[^\\]+)\\", Util.RX),                  // everything a user emptied from the bin
+            new Regex(@"^(.*?\\(Temp|Tmp|Downloads|Desktop)\\[^\\]+)\\", Util.RX),       // Temp\X, also for files deeper in it
+            new Regex(@"^(.*\\(Temp|Tmp))\\[^\\]+$", Util.RX),                           // loose files in Temp
+        };
+
+        /// <summary>(pure) The folder a deleted file is folded into: the user's Recycle Bin, Temp\X, Temp itself, else BurstRoot.</summary>
+        internal static string GoneFolder(string path)
+        {
+            foreach (var rx in GoneFolders) { var m = rx.Match(path ?? ""); if (m.Success) return m.Groups[1].Value; }
+            return BurstRoot(path);
+        }
+
+        static readonly Regex RecycleBin = new Regex(@"\\\$?Recycle\.Bin\\", Util.RX), LooseInTemp = new Regex(@"\\(Temp|Tmp)\\[^\\]+$", Util.RX),
+                              Library = new Regex(@"\.dll$", Util.RX);
+
+        /// <summary>Runtime libraries programs bring along although Windows has them too: their names say nothing.</summary>
+        static readonly Regex RuntimeDll = new Regex(@"^(api-ms-|ext-ms-|vcruntime|msvc[pr]|ucrtbase|concrt|vcomp|vccorlib|vcamp|mfc\d|d3dcompiler_)", Util.RX);
+
+        /// <summary>
+        /// (pure) A DLL outside the Recycle Bin named like one of Windows' own (isWindows: a DLL of that name is in System32): how DLLs for
+        /// side-loading are named (version.dll). Deleted, its signature and imports cannot be checked, so it only keeps a line of its own.
+        /// </summary>
+        internal static bool WindowsDllName(string path, Func<string, bool> isWindows)
+        {
+            var name = Util.Leaf(path ?? "");
+            return Library.IsMatch(name) && !RuntimeDll.IsMatch(name) && !RecycleBin.IsMatch(path) && isWindows != null && isWindows(name);
+        }
+
+        /// <summary>
+        /// A line of the deleted files, oldest first: one file (Folder null; several times when it was created again and again) or the
+        /// files of a folder.
+        /// </summary>
+        internal sealed class GoneLine
+        {
+            public string Folder;
+            public List<(DateTime Created, DateTime Deleted, string Path)> Files;
+            public DateTime First => Files[0].Created;
+            public DateTime Last => Files[Files.Count - 1].Created;
+            /// <summary>The line's time: a folder's first file, a file's last time.</summary>
+            public DateTime At => Folder == null ? Last : First;
+            /// <summary>The same file, or a folder with the same files, in older folders that differ only in numbers or ids (MergeSimilar), oldest first.</summary>
+            public List<GoneLine> Similar = new List<GoneLine>();
+            public IEnumerable<(DateTime Created, DateTime Deleted, string Path)> AllFiles => Similar.SelectMany(s => s.Files).Concat(Files);
+        }
+
+        /// <summary>At most this many similar folders of a line are written (path: sub-lines), the newest.</summary>
+        internal const int SimilarMax = 10;
+
+        /// <summary>
+        /// (pure) Lines about the same file, or about folders with the same file names, in folders that differ only in numbers or ids
+        /// (Scanner.Shape, the timeline's rule: Temp\x_0839010c\setup.exe, Temp\x_36ed1bcf\setup.exe) become the newest one's line, the others
+        /// its Similar. A test or build run every few minutes must not push everything else out of the list. A folder used again after a
+        /// pause keeps its lines.
+        /// </summary>
+        internal static List<GoneLine> MergeSimilar(IEnumerable<GoneLine> lines)
+        {
+            string Key(GoneLine l) => l.Folder == null ? "file|" + Scanner.Shape(l.Files[0].Path)
+                : "folder|" + Scanner.Shape(l.Folder + "\\") + "|" + string.Join("|", l.Files.Select(f => f.Path.Substring(l.Folder.Length).ToLowerInvariant()).Distinct().OrderBy(n => n, StringComparer.Ordinal));
+            var res = new List<GoneLine>();
+            foreach (var g in lines.GroupBy(Key, Util.IC))
+            {
+                var l = g.OrderByDescending(x => x.Last).ToList();
+                var seen = new HashSet<string>(Util.IC);
+                var others = new List<GoneLine>();
+                foreach (var x in l)
+                {
+                    if (!seen.Add(x.Folder ?? x.Files[0].Path)) res.Add(x);
+                    else if (x != l[0]) others.Insert(0, x);
+                }
+                l[0].Similar = others;
+                res.Add(l[0]);
+            }
+            return res;
+        }
+
+        /// <summary>(pure) "also in 5 similar folders since ...", or null.</summary>
+        internal static string SimilarText(GoneLine l) => l.Similar.Count == 0 ? null
+            : $"also in {Util.Plural(l.Similar.Count, "similar folder", "similar folders")} since {Log.T(l.Similar.Min(s => s.First))}";
+
+        /// <summary>The path: sub-lines of a line's similar folders, oldest first, the newest SimilarMax; show = a path as an item ("path [gone]").</summary>
+        internal static List<(string Key, string Value)> SimilarPaths(GoneLine l, Func<string, string> show)
+        {
+            var more = l.Similar.Skip(Math.Max(0, l.Similar.Count - SimilarMax))
+                        .Select(s => ("path", $"{show(s.Folder != null ? s.Folder + "\\" : s.Files[0].Path)} => {Log.T(s.At)}; deleted {Log.T(s.Files.Max(f => f.Deleted))}")).ToList();
+            if (l.Similar.Count > SimilarMax) more.Add(("info", $"+{l.Similar.Count - SimilarMax} older ones (-nowhitelist lists them)"));
+            return more;
+        }
+
+        /// <summary>What ShortLivedFiles writes: lines, the lines left out (the cap), and Windows' own files (only counted).</summary>
+        internal sealed class GonePlan
+        {
+            public List<GoneLine> Lines = new List<GoneLine>(), Omitted = new List<GoneLine>();
+            public List<(DateTime Created, DateTime Deleted, string Path)> Dism = new List<(DateTime, DateTime, string)>(), Staging = new List<(DateTime, DateTime, string)>();
+        }
+
+        /// <summary>
+        /// (pure) The deleted files as lines, by time. With the whitelist: DISM's files in its Temp folder (one that DismHost.exe was
+        /// in; any other file there is listed) and Windows' staging folders are only counted. More than ShortLivedPer DLLs of a folder
+        /// without a pause over ShortLivedPause are one line; its programs and scripts keep their lines unless they are more than
+        /// ShortLivedPrograms. The Recycle Bin (what the user threw away) is folded whatever the type. Never folded: loose files in Temp,
+        /// which have nothing to do with each other, and DLLs with a Windows name (WindowsDllName). A file created again and again is
+        /// one line, and so is the same file or folder in similar folders (MergeSimilar). The newest ShortLivedMax lines stay; files that keep their line (KeepsLine) do not count for that limit.
+        /// Without the whitelist: a line per file, all of them.
+        /// </summary>
+        internal static GonePlan PlanGone(IEnumerable<(DateTime Created, DateTime Deleted, string Path)> gone, bool whitelist, Func<string, bool> isWindowsDll = null)
+        {
+            var plan = new GonePlan();
+            var list = gone.OrderBy(g => g.Created).ToList();
+            if (!whitelist)
+            {
+                plan.Lines = list.Select(g => new GoneLine { Files = new List<(DateTime Created, DateTime Deleted, string Path)> { g } }).ToList();
+                return plan;
+            }
+
+            string DismOf(string p) { var m = DismFolder.Match(p); return m.Success ? m.Groups[1].Value : null; }
+            var dism = new HashSet<string>(list.Where(g => Util.Leaf(g.Path).Equals("DismHost.exe", StringComparison.OrdinalIgnoreCase))
+                                               .Select(g => DismOf(g.Path)).Where(f => f != null), Util.IC);
+            var own = new List<(DateTime Created, DateTime Deleted, string Path)>();      // always listed
+            var single = new List<(DateTime Created, DateTime Deleted, string Path)>();   // a line per file
+            var rest = new List<(DateTime Created, DateTime Deleted, string Path)>();
+            foreach (var g in list)
+            {
+                if (DismNames.Contains(Util.Leaf(g.Path)) && DismOf(g.Path) is string d && dism.Contains(d)) plan.Dism.Add(g);
+                else if (WindowsStaging.IsMatch(g.Path) || ContainerLayers.IsMatch(g.Path)) plan.Staging.Add(g);
+                else if (KeepsLine(g.Path)) own.Add(g);
+                else if (LooseInTemp.IsMatch(g.Path) || WindowsDllName(g.Path, isWindowsDll)) single.Add(g);
+                else rest.Add(g);
+            }
+            var lines = new List<GoneLine>();
+            foreach (var folder in rest.GroupBy(g => GoneFolder(g.Path), Util.IC))
+            {
+                var run = new List<(DateTime Created, DateTime Deleted, string Path)>();
+                int Names(IEnumerable<(DateTime Created, DateTime Deleted, string Path)> l) => l.Select(g => g.Path).Distinct(Util.IC).Count();
+                void Close()
+                {
+                    bool all = RecycleBin.IsMatch(folder.Key + "\\") || Names(run.Where(g => !Library.IsMatch(g.Path))) > ShortLivedPrograms;
+                    var fold = run.Where(g => all || Library.IsMatch(g.Path)).ToList();
+                    if (Names(fold) > ShortLivedPer) lines.Add(new GoneLine { Folder = folder.Key, Files = fold });
+                    else single.AddRange(fold);
+                    if (!all) single.AddRange(run.Where(g => !Library.IsMatch(g.Path)));
+                    run = new List<(DateTime Created, DateTime Deleted, string Path)>();
+                }
+                foreach (var g in folder)
+                {
+                    if (run.Count > 0 && g.Created - run[run.Count - 1].Created > ShortLivedPause) Close();
+                    run.Add(g);
+                }
+                Close();
+            }
+            IEnumerable<GoneLine> PerFile(IEnumerable<(DateTime Created, DateTime Deleted, string Path)> l) =>
+                l.GroupBy(g => g.Path, Util.IC).Select(g => new GoneLine { Files = g.OrderBy(f => f.Created).ToList() });
+            void Cut(IEnumerable<GoneLine> l, int max)
+            {
+                var newest = l.OrderByDescending(x => x.Last).ToList();
+                plan.Lines.AddRange(newest.Take(max));
+                plan.Omitted.AddRange(newest.Skip(max));
+            }
+            Cut(PerFile(own), ShortLivedOwnMax);
+            Cut(MergeSimilar(lines.Concat(PerFile(single))), ShortLivedMax);
+            plan.Lines = plan.Lines.OrderBy(x => x.At).ToList();
+            return plan;
+        }
+
+        /// <summary>(pure) A folded line's text and its sub-lines: the names below the folder, programs and scripts before DLLs.</summary>
+        internal static (string Text, List<(string Key, string Value)> More) GoneText(GoneLine l, string folder)
+        {
+            var names = l.Files.Select(f => f.Path.Substring(l.Folder.Length).TrimStart('\\')).Distinct(Util.IC).ToList();
+            var ordered = names.OrderBy(n => Library.IsMatch(n) ? 1 : 0).ToList();   // stable: else as created
+            var more = Log.Chunks(ordered.Take(ShortLivedNames).Select(Rules.Fix)).Select(p => ("files", p)).ToList();
+            if (ordered.Count > ShortLivedNames) more.Add(("info", $"+{Util.Plural(ordered.Count - ShortLivedNames, "more name", "more names")}"));
+            var what = names.All(n => Library.IsMatch(n)) ? "DLLs" : names.Any(n => Library.IsMatch(n)) ? "programs, scripts and DLLs" : "programs and scripts";
+            return ($"{folder}\\ => {l.Files.Count} {what} created and deleted again, last deleted {Log.T(l.Files.Max(f => f.Deleted))}", more);
+        }
+
+        /// <summary>
+        /// Programs and scripts created and deleted again (ShortLived): a subsection, and USN timeline lines. Every file is an event for
+        /// Autodetect, the Defender marks and the ClickFix checks, also one that is folded, counted or left out here (TEvent.Folded).
+        /// </summary>
+        internal static void ShortLivedFiles(Ctx c, List<(DateTime Created, DateTime Deleted, string Path)> gone)
+        {
+            var list = gone.Where(g => g.Created >= c.Since).GroupBy(g => g.Path + "|" + g.Created.Ticks, Util.IC).Select(g => g.First()).ToList();
             c.Out.Sub("Programs and scripts created and deleted again",
                 "From the change journal: cmd, PowerShell, WSH and HTA scripts and programs in Temp (at most one folder down), Downloads, Desktop, the top of AppData or ProgramData, or a random-named folder.\n" +
                 "A ClickFix payload often deletes itself. The Windows folder, installer unpack folders (*.tmp, _MEI*, .be, .cr) and PowerShell's test scripts are left out.\n" +
-                "time = created");
+                (Rules.Whitelist ? $"More than {ShortLivedPer} DLLs of a folder are one line; so are more than {ShortLivedPrograms} programs and scripts, and the Recycle Bin. Files right in Temp, Downloads, Desktop, AppData or ProgramData have their own.\n" +
+                                   "The same file in folders that differ only in numbers or ids is one line, the newest; path: = the others.\n" : "") +
+                "time = created (a folder: its first file; a file created again and again: the last time)");
             if (list.Count == 0) { c.Out.None(); return; }
-            if (list.Count > ShortLivedMax) c.Out.Comment($"The newest {ShortLivedMax} of {list.Count}.");
-            var t = new Table("@created", "!status", "deleted", "*file");
-            foreach (var g in list.Take(ShortLivedMax).OrderBy(g => g.Created))
+            bool IsWindows(string dll) { try { return File.Exists(Path.Combine(c.WinDir, "System32", dll)); } catch { return false; } }
+            var plan = PlanGone(list, Rules.Whitelist, IsWindows);
+            if (plan.Omitted.Count > 0)
             {
-                var f = c.F(g.Path, false);
-                t.Add(Log.T(g.Created), f.Status, Log.T(g.Deleted), f.Path);   // "deleted <time>": a labeled column
-                c.Event(g.Created, "USN", g.Path, $"deleted {Log.T(g.Deleted)} (change journal)", noHash: true);
+                var files = plan.Omitted.SelectMany(l => l.AllFiles).ToList();
+                c.Out.Comment($"The newest {plan.Lines.Count} of {plan.Lines.Count + plan.Omitted.Count} lines; left out: {Util.Plural(files.Count, "file", "files")} created {Log.T(files.Min(f => f.Created))} to {Log.T(files.Max(f => f.Created))} (-nowhitelist lists them).");
             }
-            t.WriteTo(c.Out);
+            if (plan.Dism.Count > 0) c.Out.Comment($"Hidden: {Util.Plural(plan.Dism.Count, "file", "files")} of DISM, which unpacks itself to Temp\\<GUID>\\ and deletes the folder (-nowhitelist lists them).");
+            if (plan.Staging.Count > 0) c.Out.Comment($"Hidden: {Util.Plural(plan.Staging.Count, "file", "files")} in Windows' upgrade, reset and container folders (-nowhitelist lists them).");
+
+            TEvent Usn((DateTime Created, DateTime Deleted, string Path) g, string details = null) =>
+                c.Event(g.Created, "USN", g.Path, $"deleted {Log.T(g.Deleted)} (change journal)" + (string.IsNullOrEmpty(details) ? "" : "; " + details), noHash: true);
+            void Quiet(IEnumerable<(DateTime Created, DateTime Deleted, string Path)> files, bool noise)
+            {
+                foreach (var g in files) if (Usn(g) is TEvent e) { e.Folded = true; e.Noise = noise; }
+            }
+            Quiet(plan.Dism.Concat(plan.Staging), true);
+            Quiet(plan.Omitted.SelectMany(l => l.AllFiles), false);
+            var t = new Table("@created", "!status", "deleted", "=details", "*file");
+            foreach (var l in plan.Lines)
+            {
+                if (l.Folder == null)
+                {
+                    var g = l.Files[l.Files.Count - 1];
+                    var f = c.F(g.Path, false);
+                    var details = string.Join("; ", new[]
+                    {
+                        WindowsDllName(g.Path, IsWindows) ? "named like a Windows DLL" : null,
+                        l.Files.Count > 1 ? $"+{Util.Plural(l.Files.Count - 1, "more time", "more times")} since {Log.T(l.First)}" : null,
+                    }.Where(x => x != null));
+                    t.Add(Log.T(g.Created), f.Status, Log.T(g.Deleted), string.Join("; ", new[] { details, SimilarText(l) }.Where(x => !string.IsNullOrEmpty(x))), f.Path);   // "deleted <time>": a labeled column
+                    foreach (var m in SimilarPaths(l, p => { var s = c.F(p, false); return s.Path + (s.Status == "-" ? "" : $" [{s.Status}]"); })) t.More(m.Key, m.Value);
+                    // the timeline merges similar folders by itself, with their path: lines: the ones written here are lines there, and
+                    // its line says how many there were when some are left out
+                    int left = Math.Max(0, l.Similar.Count - SimilarMax);
+                    Usn(g, string.Join("; ", new[] { details, left > 0 ? SimilarText(l) : null }.Where(x => !string.IsNullOrEmpty(x))));
+                    Quiet(l.Files.Take(l.Files.Count - 1), false);
+                    foreach (var s in l.Similar.Skip(left)) { Usn(s.Files[s.Files.Count - 1]); Quiet(s.Files.Take(s.Files.Count - 1), false); }
+                    Quiet(l.Similar.Take(left).SelectMany(s => s.Files), false);
+                    continue;
+                }
+                var (text, more) = GoneText(l, Rules.Fix(c.RealCase(l.Folder)));
+                if (SimilarText(l) is string also) text += "; " + also;
+                more.AddRange(SimilarPaths(l, p => Rules.Fix(c.RealCase(p.TrimEnd('\\'))) + "\\"));
+                t.Add(Log.T(l.First), "-", "-", "-", text);
+                foreach (var m in more) t.More(m.Key, m.Value);
+                c.Event(l.First, "USN", null, text: text, more: more);
+                Quiet(l.AllFiles, false);
+            }
+            t.WriteTo(c.Out, "only the hidden ones");
         }
 
         /// <summary>How long before / after an Uninstall key was written an install writes its files (InstallFold).</summary>

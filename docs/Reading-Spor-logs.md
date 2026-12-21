@@ -113,7 +113,7 @@ Not every source means that a file ran. A file that Windows only *recorded* is n
 | `SC` | ShimCache | the file **existed**. The time is the file's modification time, not when it ran or arrived: a copied file keeps its old time. No proof of execution on Windows 10 and 11. |
 | `NEW` | file system | file **created**, with the download URL from Zone.Identifier if there is one |
 | `STP` | change journal, NTFS times | **timestamps were set**, maybe faked |
-| `USN` | change journal | a program or script **created and deleted again** (time = created). A ClickFix payload often deletes itself. |
+| `USN` | change journal | a program or script **created and deleted again** (time = created). A ClickFix payload often deletes itself. `folder\ => N DLLs ...` stands for several files of a folder; `named like a Windows DLL` can be a DLL for side-loading, look at the program next to it (Spor 0.23.0). `also in N similar folders since <time>`: the same file names in folders that differ only in numbers or ids, usually a test, build or updater that runs again and again; the `path:` lines have the newest of them. |
 | `DL` | browser history | **downloaded**, with the URL and the page it came from |
 | `OPN` | Recent folder, WebCache | **opened** in Explorer |
 | `ISO` | VHDMP log | disk image (ISO, IMG, VHD) **mounted** |
@@ -122,7 +122,7 @@ Not every source means that a file ran. A file that Windows only *recorded* is n
 | `PAT` | PATCHED APPS sweep | **an app's code was changed**: Discord's `index.js` or an Electron app's `app.asar`, found by the file alone; the time is when the file was modified |
 | `INS` | Uninstall keys, Windows Installer log | software **installed, updated or removed** |
 | `AUT` `SVC` `TSK` `STA` `DRV` | Run keys (also TypeLib entries, PowerShell profiles), services, tasks, Startup folder, drivers | **persistence** created or changed |
-| `DEF` `LOG` `USR` | Defender, event logs, accounts | detections, setting changes, cleared logs, account changes |
+| `DEF` `LOG` `USR` | Defender, event logs, accounts | detections, setting changes, aborted, failed and full scans (Spor 0.23.0), cleared logs, account changes |
 | `CAM` `MIC` | capability store | webcam or microphone used, and until when |
 | `RUN` `ADR` `PSH` `DAV` | Run dialog, address bar, PowerShell history, WebDAV and network shares | commands that were typed or pasted (ClickFix) |
 | `RMM` | remote access tools | activity of AnyDesk, TeamViewer, ScreenConnect, … |
@@ -192,6 +192,7 @@ When a copied file was seen by another source too, there is no `[SC]` line at th
 | `!sideload` | an unsigned DLL next to a signed program that imports it | High. The DLL line names the program; `proxy DLL, forwards to …` or `exports forwarded: N of M` means the DLL passes the real functions on to the original so the program keeps working. Remove the DLL, the program and the folder; the signed program is only the host. |
 | `!proxy-exec` | a running program outside Windows and Program Files was started through `forfiles /c`, `cmd /c call`, `pcalua -a`, `conhost --headless`, … | High, used to hide the real parent |
 | `!padded` | a new file is hundreds of MB of one repeated byte | High for programs and for data next to a new program: made too big for scanners and sandboxes. |
+| `!fake-image` | a new file right in AppData or ProgramData is named like an image, but holds something else | High. Usually a loader's key or encrypted data: look at the lines created in the same minute. |
 | `!runtime-loader` | a new program that ships a script runtime (Python/Ren'Py, AutoIt, Node.js, Electron unless signed by a well-known publisher, Java, Lua), with loader signs in its folder | High. The code is in the data files listed as `script:` lines, not in the program. |
 | `!known-malware` | the item matches a pattern of a known malware family (Autodetect); the line names the family | High. The patterns are curated from confirmed cases; still read the line: a row can be wrong. `known malware <family>: loaded X` means the program loaded the family's files (Prefetch): a dropper, or the program the malware runs in. |
 | `!injection-host` | calc, charmap or dllhost loaded unsigned code from a user folder, or runs with arguments it never takes | High: these Windows accessories load nothing from AppData. The program itself is Windows' own; the malware is what it loaded (the `loaded:` lines in PREFETCH). Kill the process, remove the loaded files. |
@@ -219,7 +220,7 @@ When a copied file was seen by another source too, there is no `[SC]` line at th
 | `!usb-worm` (shortcut) | a shortcut on a USB drive that starts cmd/wscript/rundll32/..., points into a hidden folder, or is named like the drive or a hidden folder | High. The `worm signs:` line under it says why. |
 | `!disguised-icon` | a shortcut to a program or script shows a folder, document or drive icon | High |
 | `!usb-worm` (autorun) | autorun.inf that starts something, or a MountPoints2 shell command | High |
-| `!usb-worm` (hidden system item) | a hidden and system item on a USB drive or USB disk | High for folders and programs. Explorer does not show these even with "show hidden files". |
+| `!usb-worm` (hidden system item) | a hidden and system item on a USB drive or USB disk | High for folders and programs. Explorer does not show these even with "show hidden files". Also a hidden folder in the root named without a letter or digit (`_`). |
 | `!clsid-folder` | a folder that Explorer shows as something else (`x.{GUID}`, or a desktop.ini with a CLSID) | High on USB drives |
 | `!ads` | an unusual alternate data stream on a file of a USB drive or a drive root | Medium. Read the stream name and size in the line. |
 | `!hiding` (Explorer settings) | Explorer was changed so hidden files cannot be shown | High |
@@ -274,6 +275,8 @@ Programs, scripts and archives created in the time window in Downloads, Desktop,
 
 `zone 0` (or 1, 2) without a URL on a new program is `!motw-removed`. In folders in Temp, Downloads and the top of AppData, signed programs are checked for **DLL side-loading**: the unsigned DLL gets `!sideload`, the program `side-loads <dll>`. New files over 50 MB are checked for padding (`padded: N MB of byte 0x00`).
 
+Right in AppData\Local, AppData\Roaming and ProgramData, Spor (0.23.0 and newer) lists new files of **every** type and new folders with a random-looking name. Without a flag they are context: settings files of programs are normal there. They count when they were created in the same minute as a flagged file or a Run dialog command. Older versions do not list them: use an FRST log.
+
 This section also lists programs and scripts that look old but whose NTFS change time is recent. A single file like that is flagged (`STP … set: B …, M … <==== !timestomped`). A batch of 3 or more such programs in one folder tree within a minute is one line without a flag, because installers and updaters copy files with their original times. Validly signed programs count for the batch but are not listed, so an install of signed programs with one unsigned `.jar` is a batch, not a flagged `.jar`.
 
 ### TIMESTOMPING
@@ -300,7 +303,7 @@ Programs running now from outside Windows and Program Files, unsigned ones, LOLB
 Run keys (all entries), services and tasks outside trusted locations, recently installed services (event 7045), Task Scheduler events (also **deleted** tasks), Startup folders and WMI subscriptions.
 Look for programs in AppData, ProgramData or Temp, random names, hidden tasks (`info: hidden`), and arguments that run scripts or encoded PowerShell. Services hosted by svchost.exe have an indented `dll:` line with the DLL that actually runs. A `module:` line is an unsigned DLL the program side-loads (`!sideload`).
 
-**Reset and setup hooks** (Spor 0.9.0): what Windows runs by itself after "Reset this PC" (`C:\Recovery\OEM\ResetConfig.xml` and its scripts), at the end of Setup (`SetupComplete.cmd`) and from answer files (`unattend.xml`, `autounattend.xml`, also in the root of a USB stick). `!reset-hook` means it runs code or restores a task or registry values, or was written recently: malware uses it to survive a reset or a clean reinstall (WEEVILPROXY copies its task, a `.reg` export and a `.cmd` there, and drops a hidden `autounattend.xml` next to `\sources\boot.wim` on every drive). **A reset does not remove such malware: remove the hook files first.** `!reset-config` is context: a hook written recently that does nothing suspicious (a reset or reinstall writes them too); read the `command:` lines. A PC maker's older scripts, answer files and task copies (`AfterImageApply_*.cmd`, Lenovo's `scripts\FACTORY_POST`, the factory copy of `C:` in `C:\Recovery\OEM\C`) are listed without a flag, its other old files only as a count.
+**Reset and setup hooks** (Spor 0.9.0): what Windows runs by itself after "Reset this PC" (`C:\Recovery\OEM\ResetConfig.xml` and its scripts), at the end of Setup (`SetupComplete.cmd`) and from answer files (`unattend.xml`, `autounattend.xml`, also in the root of a USB stick). `!reset-hook` means it runs code or restores a task or registry values, or was written recently: malware uses it to survive a reset or a clean reinstall (WEEVILPROXY copies its task, a `.reg` export and a `.cmd` there, and drops a hidden `autounattend.xml` next to `\sources\boot.wim` on every drive). **A reset does not remove such malware: remove the hook files first.** `!reset-config` is context: a hook written recently that does nothing suspicious (a reset or reinstall writes them too); read the `command:` lines. `created in the time window (file last changed <time>)` in SUMMARY: the file was copied there recently with its old modification time, as a PC maker's update does; the line has the creation time, the PERSISTENCE row the modification time (Spor 0.23.0). A PC maker's older scripts, answer files and task copies (`AfterImageApply_*.cmd`, Lenovo's `scripts\FACTORY_POST`, the factory copy of `C:` in `C:\Recovery\OEM\C`) are listed without a flag, its other old files only as a count.
 
 **Not covered yet:** Winlogon `Shell` and `Userinit`, Image File Execution Options, AppInit_DLLs, Active Setup, LSA packages and print monitors. Check those with other tools. Browser extensions: only Chromium extensions not from a store (DOWNLOADS).
 
@@ -332,6 +335,9 @@ Only with the **USB worm** or **All** profile. A typical USB worm infection look
 - a hidden, often hidden+system, folder whose name you cannot see (`E:\<U+00A0>\`), holding the user's files and the worm's copy
 - a shortcut in the root named like the stick or the folder, with a folder icon (`!disguised-icon`), that starts the worm (`cmd /c start ...`, `wscript`, `rundll32`) and then opens the hidden folder so the user sees their files (`!usb-worm` (shortcut))
 - sometimes `autorun.inf` (`!usb-worm` (autorun)), a fake `RECYCLER` folder (`!usb-worm` (hidden system item)), or a folder that Explorer shows as something else (`!clsid-folder`)
+- or no shortcut at all: a signed program in the root (`UsbConfig.exe`) that loads the worm's hidden DLL next to it (`!sideload`), with the user's files in a hidden `_` folder and the worm's copy in nested `_\_\_\...` folders (HIUPAN, `!known-malware`). On the PC it runs from `C:\ProgramData\Intel\_\`
+
+`side-loads x.dll` without a flag on a program in an ordinary folder of the stick is mostly a portable program with its own libraries.
 
 Read the **Shortcuts** sub-section for the command line, and FILES for the hashes of the worm's copy and of everything else on the stick. On the PC, look for the worm's copy in PERSISTENCE and RUNNING PROCESSES, and for runs from USB volumes in the timeline (`on USB drive <label>`). "MountPoints2" and "USB storage devices" tell you which sticks were plugged in and when, so you know which other sticks to clean.
 
@@ -372,6 +378,7 @@ Expect these and don't report them as malware without more evidence:
 - Games and tools that ship a script runtime (Ren'Py and Python games, Electron apps, Java tools) with `script runtime` in the timeline, without `!runtime-loader`. Electron apps validly signed by a well-known publisher (resources/publishers.txt) are never checked; other Electron apps are, like the other runtimes, because a lot of malware is Electron-based.
 - RUNNING PROCESSES lines for developer tools and per-user programs of smaller publishers
 - REMOTE ACCESS lines with `!remote-access` alone for TeamViewer, AnyDesk or the company's RMM agent that the user or their IT installed
+- "on disk, no service, task or process found" (Spor 0.23.0) is a downloaded remote access tool. It is no proof that it was installed or ran; ask the user about it
 - Jump list lines (`JMP`) for installers and archives the user opened, and for files on their own NAS (`\\192.168.x.x\...`)
 
 ---

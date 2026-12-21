@@ -1,5 +1,6 @@
 # Spor remote access tools (REMOTE ACCESS, "Remote access tools by signer"): a program a service, task, Run entry, Startup item or
-# running process starts is one of these tools when its signature and version information match a row.
+# running process starts is one of these tools when its signature and version information match a row. The "remote" rows also find
+# programs and installers that are only on disk, in a drop location (an .msi: the product column is matched against its file name).
 # Columns (tab-separated):
 #   tool      name shown in the log
 #   category  remote = remote control / RMM (stacked ones and renamed ones are !suspicious-rmm), device = USB or serial devices

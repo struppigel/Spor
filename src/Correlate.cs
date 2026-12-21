@@ -123,8 +123,8 @@ namespace Spor
         /// <summary>A new script, program or shortcut in a user profile: what a ClickFix command drops.</summary>
         internal static readonly Regex UserDrop = new Regex(@"^[a-z]:\\users\\[^\\]+\\.+\.(ps1|psm1|bat|cmd|vbs|vbe|js|jse|wsf|hta|exe|dll|scr|msi|lnk|zip)$", Util.RX);
 
-        /// <summary>(pure) A new script or program in a profile (NEW), also one deleted again (USN, change journal).</summary>
-        internal static bool Drop(TEvent e) => (e.Src == "NEW" || e.Src == "USN") && e.Path != null && UserDrop.IsMatch(e.Path);
+        /// <summary>(pure) A new script or program in a profile (NEW), also one deleted again (USN, change journal); not DISM's own files in Temp (Noise).</summary>
+        internal static bool Drop(TEvent e) => (e.Src == "NEW" || e.Src == "USN") && e.Path != null && !e.Noise && UserDrop.IsMatch(e.Path);
 
         /// <summary>
         /// SRUM writes its records about once an hour: an SRU event's time is when the record was written, the activity was in the hour

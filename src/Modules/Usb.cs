@@ -249,15 +249,23 @@ namespace Spor.Modules
                     if (!it.Dir) try { it.Size = ((FileInfo)f).Length; } catch { }
                     if (!network) try { it.Streams = Native.Streams(@"\\?\" + it.Path); } catch { }
                     items.Add(it);
-                    if (it.Dir && (it.Attr & FileAttributes.ReparsePoint) == 0 && depth < c.Opt.UsbDepth && Enter(d, it)) sub.Add(it.Path);
+                    if (it.Dir && (it.Attr & FileAttributes.ReparsePoint) == 0 && DepthOk(it.Path, depth, c.Opt.UsbDepth) && Enter(d, it)) sub.Add(it.Path);
                 }
                 if (capped) break;
-                for (int i = sub.Count - 1; i >= 0; i--) st.Push((sub[i], depth + 1));   // listed in name order
+                // listed in name order, but folders without a letter or digit in their name first: a worm's own folder (HIUPAN: "_") must
+                // not fall victim to the item limit because the user's files next to it filled the list
+                foreach (var s in sub.OrderBy(x => NamelessFolder(Util.Leaf(x)) ? 0 : 1).Reverse()) st.Push((s, depth + 1));
             }
 
             // names of hidden items near the root: a worm's shortcut points into them or is named like them
             var hiddenNames = new HashSet<string>(items.Where(i => i.Depth <= 1 && (i.Attr & FileAttributes.Hidden) != 0).Select(i => i.Name), StringComparer.OrdinalIgnoreCase);
             foreach (var it in items) Classify(d, it, items);
+            if (d.OnUsb)
+            {
+                SideLoads(items);
+                // known malware on a USB drive whatever its age: Autodetect sees by itself only the files on the timeline
+                foreach (var it in items.Where(i => !i.Dir)) c.Observe("path", it.Path, it.Created);
+            }
 
             // the system drive: only what is flagged (its hidden root folders are a PC maker's and tools' own; thousands of log files)
             bool sys = IsSystem(d);
@@ -292,7 +300,7 @@ namespace Spor.Modules
                     if (isNew)
                         c.Event(it.Created, "NEW", it.Path, string.Join("; ", new[] { "on " + DriveText(d), AttrText(it.Attr) }.Concat(it.Details)),
                                 it.Flags.Where(f => !Rules.Flags(it.Path).Contains(f)).ToList());
-                    else
+                    else if (strong.Any(f => f != Sideload.Flag))   // side-loading alone: its program has its SUMMARY line (Sideload.For)
                         c.Find(it.Created, Log.Item(Shown(it.Path) + (it.Dir ? "\\" : ""), null, AttrText(it.Attr), Rules.FlagCol(strong.Concat(hints).ToList())), "created");
                 }
                 else if (hints.Count > 0 && isNew)
@@ -334,6 +342,72 @@ namespace Spor.Modules
         }
 
         /// <summary>
+        /// (pure) A name without any letter or digit ("_", "__", "-", invisible characters): how USB worms name the folder they hide the
+        /// user's files and their own copy in.
+        /// </summary>
+        internal static bool NamelessFolder(string name) => Nameless.IsMatch(name ?? "");
+        static readonly Regex Nameless = new Regex(@"^[\W_]+$", Util.RX);
+
+        /// <summary>The deepest level a chain of nameless folders is followed to.</summary>
+        internal const int NamelessDepth = 40;
+
+        /// <summary>
+        /// (pure) A folder (depth 0 = in the drive's root) is not too deep to be entered: above the normal limit (UsbDepth), or every
+        /// folder from the root down to it is nameless (HIUPAN keeps its copy 15 folders deep: E:\_\_\_\...\_\UsbConfig.exe).
+        /// </summary>
+        internal static bool DepthOk(string path, int depth, int max) =>
+            depth < max || (depth < NamelessDepth && (path ?? "").Split('\\').Skip(1).All(NamelessFolder));
+
+        /// <summary>
+        /// (pure) A hidden nameless folder in the root of a USB drive: !usb-worm even without the system attribute (HiddenSystem).
+        /// </summary>
+        internal static bool HiddenNameless(bool onUsb, int depth, bool dir, string name, FileAttributes attr) =>
+            onUsb && dir && depth == 0 && (attr & FileAttributes.Hidden) != 0 && NamelessFolder(name);
+
+        /// <summary>
+        /// (pure) Where on a USB drive a signed program with an unsigned DLL is a finding (!sideload): in the root, when it, its DLL or its
+        /// folder is hidden (SideLoads), right in a nameless folder, or in a recycle bin or a fake one. Elsewhere it is mostly a portable
+        /// program with its own libraries, also a deleted one ($RECYCLE.BIN\S-1-...\$R...), and the listing only says what it loads.
+        /// </summary>
+        internal static bool SideloadPlace(string host, int depth, bool hidden) =>
+            !Deleted.IsMatch(host ?? "") && (depth == 0 || hidden || NamelessFolder(Util.Leaf(Util.Folder(host ?? ""))) || RecyclerFolder.IsMatch(host ?? ""));
+        static readonly Regex RecyclerFolder = new Regex(@"\\(RECYCLER(\.BIN)?|\$?RECYCLE\.BIN)\\", Util.RX);
+        /// <summary>What the user deleted, in the real Recycle Bin.</summary>
+        static readonly Regex Deleted = new Regex(@"^[a-z]:\\\$RECYCLE\.BIN\\S-1-[\d-]+\\\$R", Util.RX);
+
+        /// <summary>Side-loading on a USB drive: every listed program (Sideload.Look), flagged where it is telling (SideloadPlace).</summary>
+        void SideLoads(List<Item> items)
+        {
+            var byPath = new Dictionary<string, Item>(Util.IC);
+            foreach (var it in items) byPath[it.Path] = it;
+            bool IsHidden(Item i) => (i.Attr & FileAttributes.Hidden) != 0;
+            // a hidden root folder counts only for the files right in it: worms move all of the user's files into one, portable programs too
+            bool Telling(Item host, Item dll)
+            {
+                bool hidden = IsHidden(host) || IsHidden(dll);
+                var own = Util.Folder(host.Path);
+                for (var p = own; !hidden && byPath.TryGetValue(p, out var dir); p = Util.Folder(p))
+                    hidden = IsHidden(dir) && (dir.Depth > 0 || p == own);
+                return SideloadPlace(host.Path, host.Depth, hidden);
+            }
+            foreach (var it in items.Where(i => !i.Dir && i.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)))
+            {
+                var hits = Sideload.Look(c, it.Path);
+                bool finding = false;
+                foreach (var h in hits)
+                {
+                    it.Details.Add(h.HostDetails);
+                    if (!byPath.TryGetValue(h.Dll.Path, out var dll)) continue;
+                    dll.Details.Add(h.DllDetails);
+                    if (!Telling(it, dll)) continue;
+                    finding = true;
+                    if (!dll.Flags.Contains(Sideload.Flag)) dll.Flags.Add(Sideload.Flag);
+                }
+                if (finding) Sideload.For(c, it.Path);
+            }
+        }
+
+        /// <summary>
         /// (pure) !root-program: a program, script or shortcut (Rules.ProgramFile) in the root of a drive, where USB worms put their copy
         /// and shortcuts; not the page, hibernation and swap files of the system drive's root.
         /// </summary>
@@ -365,6 +439,11 @@ namespace Spor.Modules
             {
                 it.Flags.Add(HiddenSystemFlag);
                 WhyAdd(it.Path, HiddenSystemFlag, "hidden and system item on a removable drive that Windows does not make (a USB worm's folder or copy)");
+            }
+            else if (HiddenNameless(d.OnUsb, it.Depth, it.Dir, it.Name, it.Attr))
+            {
+                it.Flags.Add(HiddenSystemFlag);
+                WhyAdd(it.Path, HiddenSystemFlag, "hidden folder without a letter or digit in its name in the root of a removable drive (a USB worm's folder for the user's files and its copy)");
             }
             if (RootProgram(it.Name, it.Depth, it.Dir)) it.Flags.Add(RootFlag);
             if (it.Dir && ClsidName(it.Name)) { it.Flags.Add(ClsidFlag); it.Details.Add("Explorer shows this folder as a shell object (CLSID in the name)"); }

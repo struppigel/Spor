@@ -661,7 +661,8 @@ namespace Spor.Modules
             c.Out.Sub("Remote access tools by signer, product and files",
                 "Programs that services, tasks, Run entries, Startup items and running processes start, by signer and version information\n" +
                 "(resources/rmm.txt) or by the files in their folder (a rebranded tool). time = program file created (installed);\n" +
-                "renamed = the tool's names are nowhere in its path or service names; stacked = another remote tool installed within 24 hours.");
+                "renamed = the tool's names are nowhere in its path or service names; stacked = another remote tool installed within 24 hours.\n" +
+                "on disk = a program or installer in a drop location (Downloads, Temp, ...) that nothing starts: no proof that it was installed.");
             var services = new Dictionary<string, List<string>>(Util.IC);   // program -> services that run it
             try
             {
@@ -765,7 +766,51 @@ namespace Spor.Modules
                 t.Add(Log.T(o.T), tool.Tool, Rules.Fix(o.Item ?? parts[0]), "-", kind, "installed program (Uninstall key), no service or process of it found", Rules.FlagCol(new List<string> { "!remote-access" }));
                 c.Find(o.T, $"{kind} tool {tool.Tool}: {Rules.Fix(o.Item ?? parts[0])}", null, Rules.InfoFlag("!remote-access"));
             }
+            OnDisk(c, t, shown, new HashSet<string>(progs, Util.IC));
             t.WriteTo(c.Out, "none of the tools in resources/rmm.txt");
+        }
+
+        internal static readonly Regex Installer = new Regex(@"\.(exe|msi)$", Util.RX);
+
+        /// <summary>
+        /// Remote control tools that are only on disk: programs and installers the timeline or NEW FILES has in a drop location
+        /// (autumn-hawk: Downloads\ScreenConnect.ClientSetup.exe), found by signer and version information, so also renamed ones. One line per tool
+        /// that is not listed already (shown). Context (!remote-access) only: a download is no installation, so it is never
+        /// !suspicious-rmm and does not count as stacked.
+        /// </summary>
+        internal static void OnDisk(Ctx c, Table t, HashSet<string> shown, HashSet<string> started)
+        {
+            var files = c.Events.Where(e => e.Path != null).Select(e => (e.Path, e.Src)).Concat(c.NewPrograms.Select(p => (Path: p, Src: "NEW")))
+                                .Where(e => Installer.IsMatch(e.Path) && Rules.DrivePath.IsMatch(e.Path) && Rules.DropLocation(e.Path))
+                                .GroupBy(e => c.RealCase(e.Path), Util.IC).Where(g => !started.Contains(g.Key) && File.Exists(g.Key)).ToList();
+            Signature.Prewarm(files.Select(g => g.Key).ToList());
+            var found = new List<(RmmTool Tool, string Path, DateTime? Created, string Traces)>();
+            foreach (var g in files)
+            {
+                try
+                {
+                    var sg = Signature.Check(g.Key);
+                    var signer = (sg.Signer ?? "").Replace(" (catalog)", "").Replace(" (package)", "");
+                    if (Masquerade.MicrosoftSigned(signer, sg.Valid)) continue;
+                    var (company, product, desc) = Signature.Meta(g.Key);
+                    var tool = global::Spor.Rmm.OnDisk(global::Spor.Rmm.Tools, g.Key, signer, sg.Valid, company, product, desc);
+                    if (tool == null || shown.Contains(tool.Tool)) continue;
+                    found.Add((tool, g.Key, File.GetCreationTimeUtc(g.Key), global::Spor.Rmm.RunTraces(g.Select(e => e.Src))));
+                }
+                catch (Exception e) { c.Err.Add("remote access tool " + g.Key + ": " + e.Message); }
+            }
+            foreach (var g in found.GroupBy(f => f.Tool.Tool, Util.IC).OrderBy(g => g.Min(f => f.Created)))
+            {
+                var items = g.OrderBy(f => f.Created).ToList();
+                var main = items[0];
+                var fl = new List<string> { "!remote-access" };
+                var f0 = c.F(main.Path);
+                var details = "on disk, no service, task or process found; " + main.Traces;
+                t.Add(Log.T(main.Created), main.Tool.Tool, f0.Path, f0.Status, "remote access", details, Rules.FlagCol(fl));
+                foreach (var f in items.Skip(1)) t.More("program", c.File(f.Path) + " => " + f.Traces);
+                shown.Add(main.Tool.Tool);
+                c.Find(main.Created, $"remote access tool {main.Tool.Tool}: {f0.Path}", details, fl);
+            }
         }
     }
 }

@@ -6,7 +6,7 @@
     <LangVersion>latest</LangVersion>
     <AssemblyName>Spor</AssemblyName>
     <RootNamespace>Spor</RootNamespace>
-    <Version>0.22.0</Version>
+    <Version>0.23.0</Version>
     <!-- Version info shown in Explorer > Properties > Details. AssemblyTitle is the "File description". -->
     <Product>Spor</Product>
     <AssemblyTitle>Spor - forensic triage for malware removal helpers</AssemblyTitle>
@@ -138,6 +138,11 @@
   <!-- Large program icon for the About window (src/AboutForm.cs) -->
   <ItemGroup>
     <EmbeddedResource Include="resources/Spor.png" LogicalName="Spor.Spor.png" />
+  </ItemGroup>
+
+  <!-- Character model for random-looking names (src/RandomName.cs) -->
+  <ItemGroup>
+    <EmbeddedResource Include="resources/randomname.txt" LogicalName="Spor.randomname.txt" />
   </ItemGroup>
 
   <!-- Known-noise rules (src/Whitelist.cs) -->

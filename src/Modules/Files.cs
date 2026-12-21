@@ -18,6 +18,82 @@ namespace Spor.Modules
         public string Name => "NEW FILES";
         public string Description => "executables, scripts and archives created recently, with download origin";
 
+        /// <summary>Data files at the top of AppData\Local, AppData\Roaming and ProgramData listed without a flag: the newest.</summary>
+        internal const int TopFilesMax = 30;
+
+        /// <summary>An image file at the top of AppData or ProgramData whose content is no image.</summary>
+        public const string FakeImageFlag = "!fake-image";
+
+        static readonly Regex ImageName = new Regex(@"\.(png|jpe?g|gif|bmp|ico|webp)$", Util.RX);
+
+        /// <summary>
+        /// (pure) A file named like an image whose first bytes are of no image format (any format counts: a JPEG named .png is
+        /// everyday). Not an empty file, nor what a failed download or a crash leaves (LeftOver). The "ClickFix cmd loader" keeps 32
+        /// and 64 bytes in AppData\Local\jaw9Bytr4W.png; the smallest valid PNG has 67.
+        /// </summary>
+        internal static bool FakeImage(string name, byte[] head)
+        {
+            if (head == null || head.Length == 0 || !ImageName.IsMatch(name ?? "")) return false;
+            var s = System.Text.Encoding.GetEncoding(28591).GetString(head);   // one character per byte
+            bool At(int i, string magic) => s.Length >= i + magic.Length && string.CompareOrdinal(s, i, magic, 0, magic.Length) == 0;
+            return !(LeftOver(s) || At(0, "\u0089PNG\r\n\u001a\n") || At(0, "\u00ff\u00d8\u00ff") || At(0, "GIF8") || At(0, "BM")
+                     || At(0, "\0\0\u0001\0") || At(0, "\0\0\u0002\0")                 // icon, cursor
+                     || (At(0, "RIFF") && At(8, "WEBP")) || At(4, "ftyp")                // WebP; AVIF, HEIC
+                     || At(0, "II*\0") || At(0, "MM\0*") || At(0, "II\u00bc")             // TIFF, JPEG XR
+                     || At(0, "\u00ff\u000a") || At(4, "JXL "));                          // JPEG XL
+        }
+
+        /// <summary>
+        /// (pure) The start of a file that holds no data of its own: only zero bytes (written during a crash), or a server's message
+        /// instead of the file (printable text: a web page, JSON, "Not Found"). One unbroken word of 16 or more letters, digits and
+        /// Base64 signs is no message: a key can be stored as text (64 characters are a 32-byte key in hex).
+        /// </summary>
+        static bool LeftOver(string head)
+        {
+            if (head.All(ch => ch == '\0')) return true;
+            var text = head.StartsWith("\u00ef\u00bb\u00bf", StringComparison.Ordinal) ? head.Substring(3) : head;
+            return text.All(ch => (ch >= ' ' && ch < '\u007f') || ch == '\t' || ch == '\r' || ch == '\n')
+                   && !Regex.IsMatch(text.Trim(), @"^[A-Za-z0-9+/=_-]{16,}$");
+        }
+
+        /// <summary>FakeImage for a file on disk; false when it cannot be read.</summary>
+        static bool FakeImage(FileInfo f)
+        {
+            if (!ImageName.IsMatch(f.Name)) return false;
+            try
+            {
+                using (var fs = new FileStream(f.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    var b = new byte[64];
+                    int n = fs.Read(b, 0, b.Length);
+                    return FakeImage(f.Name, b.Take(n).ToArray());
+                }
+            }
+            catch { return false; }
+        }
+
+        /// <summary>
+        /// (pure) A folder right below AppData\Local, AppData\Roaming or ProgramData whose own creation NEW FILES lists: created in the
+        /// time window, not a reparse point, a random-looking name (RandomName), not a known product's (whitelist scope top-folder).
+        /// </summary>
+        internal static bool NewRandomFolder(string name, DateTime createdUtc, FileAttributes attr, DateTime since, ICollection<string> known) =>
+            createdUtc >= since && (attr & FileAttributes.ReparsePoint) == 0 && !(known != null && known.Contains(name)) && RandomName.Looks(name);
+
+        /// <summary>(pure) The top files to list, oldest first: every flagged one and the newest `max` others.</summary>
+        internal static List<T> TopShown<T>(IEnumerable<T> files, Func<T, DateTime> created, Func<T, bool> flagged, int max = TopFilesMax)
+        {
+            var all = files.ToLookup(flagged);
+            return all[true].Concat(all[false].OrderByDescending(created).Take(max)).OrderBy(created).ToList();
+        }
+
+        /// <summary>"known malware Vidar: note" for a path Autodetect knows, else null.</summary>
+        internal static string KnownMalware(string path)
+        {
+            var hits = Autodetect.Patterns.Match("path", path);
+            return hits.Count == 0 ? null : string.Join("; ", hits.GroupBy(p => p.Family, Util.IC)
+                .Select(g => $"known malware {g.Key}: {string.Join("; ", g.Select(p => p.Note).Where(n => n.Length > 0).Distinct())}"));
+        }
+
         internal static readonly Regex Exec = new Regex(@"\.(exe|dll|node|scr|com|pif|cpl|sys|ocx|drv|efi|msi|msp|msc|jar|jnlp|xll|xlam|docm|dotm|xlsm|pptm|ppam|appx|msix|appinstaller|application|appref-ms|rdp|library-ms|search-ms|settingcontent-ms|scf|iqy|slk)$", Util.RX);
         // scripts: up to 3 folder levels deep (loaders use e.g. AppData\Roaming\x\y\run.vbs), except where scripts are normal
         internal static readonly Regex Script = new Regex(@"\.(bat|cmd|ps1|psm1|psd1|vbs|vbe|js|jse|jsc|wsf|wsh|wsc|sct|hta|py|pyw|au3|a3x|ahk)$", Util.RX);
@@ -206,15 +282,18 @@ namespace Spor.Modules
             newWinDirs.Clear(); topWinDirs.Clear();   // Scanner.All keeps one instance: a second scan in the window starts afresh
             var sw = Stopwatch.StartNew();
             var roots = new List<(string Dir, bool Archives)>();
+            var tops = new HashSet<string>(Util.IC);   // here every new file and new random-named folder is listed, whatever its type
             foreach (var p in c.Profiles)
             {
                 foreach (var d in new[] { "Downloads", "Desktop", "Documents" }) roots.Add((Path.Combine(p.Path, d), true));
                 roots.Add((Path.Combine(p.Path, @"AppData\Local\Temp"), true));
                 roots.Add((Path.Combine(p.Path, @"AppData\Roaming"), false));
                 roots.Add((Path.Combine(p.Path, @"AppData\Local"), false));
+                foreach (var d in new[] { @"AppData\Roaming", @"AppData\Local" }) tops.Add(Path.Combine(p.Path, d));
             }
             roots.Add((Path.Combine(c.WinDir, "Temp"), true));
             roots.Add((Ctx.Env("ProgramData"), false));
+            if (!string.IsNullOrEmpty(Ctx.Env("ProgramData"))) tops.Add(Ctx.Env("ProgramData"));
             roots.Add((Ctx.Env("PUBLIC"), true));
             // what Windows runs after a reset (C:\Recovery\OEM), and folders new in the time window right below System32 / SysWOW64:
             // malware stages there as SYSTEM (WEEVILPROXY: System32\<task name>\node.exe and its .node addons)
@@ -244,6 +323,8 @@ namespace Spor.Modules
             var back = new List<(FileInfo F, DateTime Ch)>();   // programs/scripts with old whole-second creation time and recent change time
             var qk = new Dictionary<string, int>(Util.IC);
             var padded = new Dictionary<string, string>(Util.IC);   // file -> "padded: N MB of byte 0xXX"
+            var topFiles = new List<FileInfo>();                    // new files of other types right in a folder of tops
+            var topDirs = new List<DirectoryInfo>();                // new random-named folders there
             foreach (var (root, arch) in roots)
             {
                 if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) continue;
@@ -253,12 +334,15 @@ namespace Spor.Modules
                     var (dir, depth) = st.Pop();
                     if (!seen.Add(dir)) continue;   // AppData\Local\Temp is inside AppData\Local
                     ndirs++;
+                    bool top = depth == 0 && tops.Contains(dir);
                     FileSystemInfo[] items;
                     try { items = new DirectoryInfo(dir).GetFileSystemInfos(); } catch { continue; }
                     foreach (var it in items)
                     {
                         if ((it.Attributes & FileAttributes.Directory) != 0)
                         {
+                            if (top && NewRandomFolder(it.Name, it.CreationTimeUtc, it.Attributes, c.Since, Rules.Whitelist ? Whitelist.TopFolders : null))
+                                topDirs.Add((DirectoryInfo)it);
                             if ((it.Attributes & FileAttributes.ReparsePoint) == 0 && depth < (shallow.Contains(root) ? 2 : 7) && !(Rules.Whitelist && SkipDir(it.FullName))) st.Push((it.FullName, depth + 1));
                             continue;
                         }
@@ -272,7 +356,11 @@ namespace Spor.Modules
                         string pad = depth <= 3 && it.CreationTimeUtc >= c.Since && ((FileInfo)it).Length > Padded.MinExe && Rules.DropLocation(it.FullName)
                                      ? Padded.OfFile((FileInfo)it) : null;
                         if (pad != null) padded[it.FullName] = pad;
-                        if (!Exec.IsMatch(it.Name) && !script && !shortcut && !(isArch && arch && depth <= 2) && pad == null) continue;
+                        if (!Exec.IsMatch(it.Name) && !script && !shortcut && !(isArch && arch && depth <= 2) && pad == null)
+                        {
+                            if (top && it.CreationTimeUtc >= c.Since) topFiles.Add((FileInfo)it);
+                            continue;
+                        }
                         if (it.CreationTimeUtc < c.Since)
                         {
                             // an "old" program or script whose creation time is a whole second (as timestomping tools write it) but whose
@@ -285,7 +373,11 @@ namespace Spor.Modules
                             }
                             continue;
                         }
-                        if (shortcut && !Exec.IsMatch(it.Name) && !Rules.MotwRemoved(it.FullName, Ads.Origin(it.FullName))) continue;
+                        if (shortcut && !Exec.IsMatch(it.Name) && !Rules.MotwRemoved(it.FullName, Ads.Origin(it.FullName)))
+                        {
+                            if (top) topFiles.Add((FileInfo)it);   // no shortcut belongs there
+                            continue;
+                        }
                         var rel = it.FullName.Length > 2 ? it.FullName.Substring(2) : it.FullName;
                         // known-noise folders hide only files without flags and, for executables, with a valid signature
                         if (Rules.Whitelist && noise.IsMatch(rel) && Rules.Flags(it.FullName).Count == 0 && pad == null && c.SignedOk(it.FullName))
@@ -304,6 +396,7 @@ namespace Spor.Modules
                         // a new folder below System32: a Windows update's files are validly signed (hidden); the rest is evidence
                         if (Rules.Whitelist && InNewWindowsFolder(it.FullName) && SignedInNewWindowsFolder(it.FullName)) continue;
                         found.Add(((FileInfo)it, isArch));
+                        if (RemoteAccess.Installer.IsMatch(it.Name) && Rules.DropLocation(it.FullName)) c.NewPrograms.Add(it.FullName);
                     }
                 }
             }
@@ -369,10 +462,67 @@ namespace Spor.Modules
                             more: Log.Chunks(ordered).Select(p => ("files", p)).ToList());
                 }
             }
+            var (topListed, topMore) = TopFiles(topFiles, qk);
+            TopFolders(topDirs, found.Select(f => f.F.FullName).ToList());
             c.Out.Comment($"Checked {nfiles} files in {ndirs} folders ({sw.Elapsed.TotalSeconds:N1} s): {found.Count} executables, scripts or archives created in the last {c.Opt.Days} days, {withUrl} of them with a download URL.");
             Backdated(back);
+            c.Out.Comment($"Right in AppData\\Local, AppData\\Roaming and ProgramData, where malware keeps its data, also: {Util.Plural(topListed, "new file", "new files")} of other types" +
+                          (topMore > 0 ? $" (the newest; {topMore} more not listed)" : "") + $", {Util.Plural(topDirs.Count, "new random-named folder", "new random-named folders")}.");
             c.Out.Comment("They are in the timeline (NEW). A folder with more than " + per + " new files is one line, its names on files: lines (installers, updates); files with a download URL always get their own line.");
             c.Out.Hidden(qk, "new files");
+        }
+
+        /// <summary>
+        /// New files of other types right in AppData\Local, AppData\Roaming or ProgramData (the "ClickFix cmd loader" keeps its payload and
+        /// keys there: ifwf.e4, jaw9Bytr4W.png): a NEW line each, never one line per folder, with the size. Known harmless names
+        /// (whitelist scope top-file) are counted unless flagged. A file Autodetect knows is never left out: it marks only the lines
+        /// that are there. Without the whitelist every file is listed. Returns how many are listed and how many the cap left out.
+        /// </summary>
+        (int Listed, int More) TopFiles(List<FileInfo> files, Dictionary<string, int> hidden)
+        {
+            var open = new List<(FileInfo F, bool Fake, bool Flagged)>();
+            foreach (var f in files)
+            {
+                bool fake = FakeImage(f), flagged = fake || Rules.Strong(Rules.Flags(f.FullName)).Count > 0 || KnownMalware(f.FullName) != null;
+                if (Rules.Whitelist && !flagged && Whitelist.TopFile.IsMatch(f.FullName.Substring(2)))
+                {
+                    var k = f.DirectoryName + "\\";
+                    hidden[k] = hidden.TryGetValue(k, out var n) ? n + 1 : 1;
+                    continue;
+                }
+                open.Add((f, fake, flagged));
+            }
+            var shown = TopShown(open, x => x.F.CreationTimeUtc, x => x.Flagged, Rules.Whitelist ? TopFilesMax : int.MaxValue);
+            foreach (var (f, fake, _) in shown)
+            {
+                var zone = Ads.Origin(f.FullName);   // its URLs also tell the ClickFix checks that a browser saved it (Correlate.Downloaded)
+                var details = new[] { zone?.Text, $"{f.Length} bytes", fake ? "named like an image, but its content is none" : null };
+                c.Event(f.CreationTimeUtc, "NEW", f.FullName, string.Join("; ", details.Where(d => d != null)),
+                        fake ? new List<string> { FakeImageFlag } : null, more: zone != null && zone.Urls.Count > 0 ? zone.Urls : null);
+            }
+            return (shown.Count, open.Count - shown.Count);
+        }
+
+        /// <summary>
+        /// New random-named folders right in those places: a NEW line, without a flag unless Autodetect knows the folder (Vidar's
+        /// ProgramData\46b035aabd1); none for one with a listed file in it.
+        /// </summary>
+        void TopFolders(List<DirectoryInfo> dirs, List<string> listed)
+        {
+            dirs.RemoveAll(d => listed.Any(p => p.StartsWith(d.FullName + "\\", StringComparison.OrdinalIgnoreCase)));
+            foreach (var d in dirs)
+            {
+                string holds;
+                try
+                {
+                    int files = d.EnumerateFiles().Count(), folders = d.EnumerateDirectories().Count();
+                    holds = files + folders == 0 ? "empty" : Util.Plural(files, "file", "files") + ", " + Util.Plural(folders, "folder", "folders");
+                }
+                catch { holds = "not readable"; }
+                var known = KnownMalware(d.FullName + "\\");
+                c.Event(d.CreationTimeUtc, "NEW", null, (known != null ? known + "; " : "") + $"new folder with a random-looking name, {holds}",
+                        known != null ? new List<string> { Autodetect.Flag } : null, text: Rules.Fix(d.FullName) + "\\");
+            }
         }
 
         /// <summary>

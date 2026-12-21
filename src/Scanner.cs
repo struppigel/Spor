@@ -485,6 +485,47 @@ namespace Spor
         /// </summary>
         internal static readonly HashSet<string> SummaryKeys = new HashSet<string> { "from", "page", "referrer", "file", "process", "resource", "group", "shimcache", "dll", "command", "content", "urls", "program", "then", "near" };
 
+        /// <summary>
+        /// (pure) The events the timeline writes: a folded one (TEvent.Folded) only when it has a flag or a known family, or when
+        /// another source saw the same file within 2 minutes (its line then also says that the file was deleted). A flag that a whole
+        /// folder got (a Defender exclusion, a known malware's folder) on more than FoldedPer folded files of it is one line, the
+        /// first file's; files Defender detected keep their own.
+        /// </summary>
+        internal static List<TEvent> Unfolded(IEnumerable<TEvent> events)
+        {
+            var all = events.ToList();
+            if (!all.Any(e => e.Folded)) return all;
+            var folded = new HashSet<string>(all.Where(e => e.Folded && e.Path != null).Select(e => e.Path), Util.IC);
+            var others = all.Where(e => !e.Folded && e.Src != "USN" && e.Path != null && folded.Contains(e.Path)).ToLookup(e => e.Path, e => e.T, Util.IC);
+            bool Seen(TEvent e) => e.Path != null && others[e.Path].Any(t => (t - e.T).Duration() <= TimeSpan.FromMinutes(2));
+            bool Flagged(TEvent e) => (e.Flags != null && e.Flags.Count > 0) || e.Known != null;
+            var first = new Dictionary<TEvent, TEvent>(); var rest = new HashSet<TEvent>();
+            foreach (var g in all.Where(e => e.Folded && e.Path != null && Flagged(e) && !Seen(e) && e.Flags?.Contains(Security.DetectedFlag) != true)
+                                 .GroupBy(e => string.Join("|", Timestomp.GoneFolder(e.Path).ToLowerInvariant(), string.Join(" ", e.Flags ?? new List<string>()), e.Known)))
+            {
+                var l = g.OrderBy(e => e.T).ToList();
+                if (l.Count <= FoldedPer) continue;
+                var f = l[0];
+                first[f] = new TEvent { T = f.T, Src = f.Src, Path = f.Path, Flags = f.Flags, Known = f.Known, NoHash = f.NoHash, More = f.More, Folded = true,
+                                        Extra = f.Extra + $"; +{l.Count - 1} more files of this folder with the same flags, created and deleted again" };
+                rest.UnionWith(l.Skip(1));
+            }
+            return all.Where(e => !e.Folded || ((Flagged(e) || Seen(e)) && !rest.Contains(e))).Select(e => first.TryGetValue(e, out var one) ? one : e).ToList();
+        }
+
+        /// <summary>More folded files of a folder with the same flags than this are one timeline line (Unfolded).</summary>
+        const int FoldedPer = 4;
+
+        /// <summary>
+        /// (pure) A deletion (USN) of another file than the one a merged line shows: "deleted 10:26:49" would read as this file's, before it
+        /// was created. It is on the other file's path: sub-line instead (DeletedNote).
+        /// </summary>
+        internal static bool OtherDeleted(TEvent e, string shown) => e.Src == "USN" && !string.Equals(e.Path, shown, StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>(pure) "; deleted ... (change journal)" for a path: sub-line, from the file's newest deletion; "" without one.</summary>
+        internal static string DeletedNote(IEnumerable<TEvent> file) =>
+            file.Where(e => e.Src == "USN" && !string.IsNullOrEmpty(e.Extra)).OrderBy(e => e.T).LastOrDefault() is TEvent d ? "; " + d.Extra : "";
+
         static Log Timeline(Ctx c, out List<Row> result)
         {
             var rows = new List<Row>();
@@ -507,7 +548,7 @@ namespace Spor
             }
             // one group per file; files in folders that differ only in numbers (version folders, timestamped or random temp folders)
             // are one group too, so a test harness or an auto-updater does not fill the timeline
-            foreach (var g in c.Events.Where(e => e.Path != null).GroupBy(e => Shape(e.Path), Util.IC))
+            foreach (var g in Unfolded(c.Events).Where(e => e.Path != null).GroupBy(e => Shape(e.Path), Util.IC))
             {
                 // same file within 2 minutes = one line (one program start, seen by several sources)
                 var cl = Lines(g);
@@ -531,7 +572,7 @@ namespace Spor
                 foreach (var x in cl)
                 {
                     var path = x.OrderByDescending(e => e.T).First().Path;
-                    var ex = MergeDetails(x.Select(e => (e.Pid, e.Extra)));
+                    var ex = MergeDetails(x.Where(e => !OtherDeleted(e, path)).Select(e => (e.Pid, e.Extra)));
                     ex.InsertRange(0, x.Where(e => e.Known != null).Select(e => e.Known).Distinct());   // the family first
                     if (c.LolbinCopy(path) is string copy) ex.Add(copy);
                     if (TimeMeaning(x.Select(e => e.Src)) is string tm) ex.Add(tm);   // last, so the other details keep their place
@@ -554,7 +595,7 @@ namespace Spor
                         {
                             var pf = c.F(pg.Key, !pg.All(e => e.NoHash));
                             var times = pg.Select(e => e.T).Distinct().Count();
-                            row.Paths.Add(Log.Item(pf.Path, pf.Status, $"{Log.T(pg.Max(e => e.T))}" + (times > 1 ? $", first {Log.T(pg.Min(e => e.T))}, {times} times" : ""),
+                            row.Paths.Add(Log.Item(pf.Path, pf.Status, $"{Log.T(pg.Max(e => e.T))}" + (times > 1 ? $", first {Log.T(pg.Min(e => e.T))}, {times} times" : "") + DeletedNote(pg),
                                                    Rules.FlagCol(Rules.Flags(pg.Key))));
                         }
                     rows.Add(row);

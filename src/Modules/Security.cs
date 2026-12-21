@@ -445,6 +445,104 @@ namespace Spor.Modules
                        null, Rules.InfoFlag("!history-deleted"));
             if (routine > 0) c.Out.Comment($"{routine} routine setting changes not listed (signature and configuration updates)");
             et.WriteTo(c.Out, "no detections or important setting changes in the last " + c.Opt.Days + " days");
+            Scans();
+        }
+
+        /// <summary>A Defender scan event: 1001 completed, 1002 stopped before the end, 1005 failed. The numbers do not depend on Windows' language.</summary>
+        internal sealed class ScanEvent
+        {
+            public DateTime T;
+            public int Id;
+            public string Kind, KindText;        // Scan Parameters Index (1 quick, 2 full, 3 custom) and Windows' word for it
+            public string Reason, ReasonText;    // Stop Reason Index and Windows' text
+            public string User, Sid, Error, ErrorText;
+            public TimeSpan? Took;
+            public bool Quick => Kind == "1";
+            public bool BySystem => Sid == "S-1-5-18";
+        }
+
+        static readonly EventLogPropertySelector ScanFields = Ev.Fields("Scan Parameters Index", "Scan Parameters", "Stop Reason Index", "Stop Reason",
+            "Domain", "User", "SID", "Error Code", "Error Description", "Scan Time Hours", "Scan Time Minutes", "Scan Time Seconds");
+
+        /// <summary>
+        /// (pure) Windows' text, or null when it is unreadable: Defender often stores the stop reason as Microsoft's test text, words
+        /// that mix Latin, Greek and Cyrillic letters.
+        /// </summary>
+        internal static string Readable(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return null;
+            bool Foreign(char ch) => ch >= '\u0370' && ch <= '\u052F';
+            bool mixed = Regex.Matches(text, @"\p{L}+").Cast<Match>().Any(m => m.Value.Any(Foreign) && m.Value.Any(ch => ch < '\u0250'));
+            return mixed ? null : Util.Clip(text, 140);
+        }
+
+        /// <summary>(pure) A scan event in words: "Defender full scan aborted: reason 5 (text); started by PC\anna".</summary>
+        internal static string ScanText(ScanEvent e)
+        {
+            var kind = e.Kind == "1" ? "quick scan" : e.Kind == "2" ? "full scan" : e.Kind == "3" ? "custom scan"
+                     : "scan" + (Readable(e.KindText) is string k ? $" ({k})" : string.IsNullOrEmpty(e.Kind) ? "" : $" (type {e.Kind})");
+            string Numbered(string label, string no, string text) =>
+                string.IsNullOrEmpty(no) ? Readable(text) ?? label + " unknown" : $"{label} {no}" + (Readable(text) is string r ? $" ({r})" : "");
+            string what;
+            if (e.Id == 1001) what = "completed" + (e.Took.HasValue ? $" in {(int)e.Took.Value.TotalHours}:{e.Took.Value.Minutes:00}:{e.Took.Value.Seconds:00}" : "");
+            else if (e.Id == 1005) what = "failed: " + Numbered("error", e.Error, e.ErrorText);
+            else what = "aborted: " + (e.Reason == "3" ? "connection to Defender closed (RPC rundown)" : e.Reason == "4" ? "skipped, the last one was within 7 days"
+                                     : Numbered("reason", e.Reason, e.ReasonText));
+            var by = e.BySystem ? "SYSTEM" : e.User;
+            return $"Defender {kind} {what}" + (string.IsNullOrEmpty(by) ? "" : $"; started by {by}");
+        }
+
+        /// <summary>
+        /// (pure) The scans worth a line, oldest first: stopped and failed ones and completed full and custom scans. Only counted: scheduled
+        /// scans Windows skipped (reason 4) and completed quick scans. A quick scan of SYSTEM that ends the same way again and again
+        /// is one line at its last time.
+        /// </summary>
+        internal static (List<(DateTime T, int Id, string Text)> Lines, int Skipped, List<DateTime> Quick) ScanLines(IEnumerable<ScanEvent> events)
+        {
+            var all = events.OrderBy(e => e.T).ToList();
+            bool Skipped(ScanEvent e) => e.Id == 1002 && e.Reason == "4";
+            bool QuickDone(ScanEvent e) => e.Id == 1001 && e.Quick;
+            var lines = new List<(DateTime T, int Id, string Text)>();
+            foreach (var g in all.Where(e => !Skipped(e) && !QuickDone(e)).Select((e, i) => (E: e, I: i))
+                                 .GroupBy(x => x.E.BySystem && x.E.Quick ? $"{x.E.Id}|{x.E.Reason}|{x.E.Error}" : "#" + x.I))
+            {
+                var last = g.Last().E;
+                int more = g.Count() - 1;
+                lines.Add((last.T, last.Id, ScanText(last) + (more > 0 ? $"; +{Util.Plural(more, "more time", "more times")} since {Log.T(g.First().E.T)}" : "")));
+            }
+            return (lines.OrderBy(l => l.T).ToList(), all.Count(Skipped), all.Where(QuickDone).Select(e => e.T).ToList());
+        }
+
+        /// <summary>Defender's scans (autumn-hawk: the user's full scan after a detection never finished). No flags: context for the detections.</summary>
+        void Scans()
+        {
+            c.Out.Sub("Defender scans", "Aborted and failed scans, and completed full and custom scans (events 1001, 1002, 1005).");
+            var events = new List<ScanEvent>();
+            foreach (var e in Ev.Query(DefLog, Ev.Ids(1001, 1002, 1005), c.Since, 5000, c.Err))
+            {
+                if (e.TimeCreated.HasValue)
+                {
+                    var v = Ev.Values(e, ScanFields, 12);
+                    TimeSpan? took = int.TryParse(v[9], out var h) && int.TryParse(v[10], out var mi) && int.TryParse(v[11], out var s) ? new TimeSpan(h, mi, s) : (TimeSpan?)null;
+                    events.Add(new ScanEvent
+                    {
+                        T = e.TimeCreated.Value.ToUniversalTime(), Id = e.Id, Kind = v[0], KindText = v[1], Reason = v[2], ReasonText = v[3],
+                        User = string.IsNullOrEmpty(v[5]) ? null : Rules.Fix(string.IsNullOrEmpty(v[4]) ? v[5] : v[4] + "\\" + v[5]),
+                        Sid = v[6], Error = v[7], ErrorText = v[8], Took = took,
+                    });
+                }
+                e.Dispose();
+            }
+            var (lines, skipped, quick) = ScanLines(events);
+            if (skipped > 0) c.Out.Comment($"{Util.Plural(skipped, "scheduled scan", "scheduled scans")} skipped by Windows, as the last one was within 7 days: not listed.");
+            if (quick.Count > 0) c.Out.Comment($"{Util.Plural(quick.Count, "completed quick scan", "completed quick scans")} not listed, the last one {Log.T(quick[quick.Count - 1])}.");
+            var t = new Table("@time", "[event", "*scan");
+            foreach (var l in lines)
+            {
+                t.Add(Log.T(l.T), l.Id.ToString(), l.Text);
+                c.Event(l.T, "DEF", null, text: l.Text);
+            }
+            t.WriteTo(c.Out, "no aborted, failed or completed full scan in the last " + c.Opt.Days + " days");
         }
 
         static readonly Regex Sdn = new Regex(@"^(?<t>\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z?)\s.*?SDN:Issuing SDN query for (?<p>.+?) \(", Util.RX);

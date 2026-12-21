@@ -70,6 +70,27 @@ namespace Spor
         }
 
         /// <summary>
+        /// (pure) The remote control tool of a program or installer that is only on disk (a download): as Match, "device" tools left
+        /// out. An .msi has no version information, so its file name stands for the product (ScreenConnect.ClientSetup.msi).
+        /// </summary>
+        internal static RmmTool OnDisk(IEnumerable<RmmTool> rows, string path, string signer, bool valid, string company, string product, string description)
+        {
+            if ((path ?? "").EndsWith(".msi", StringComparison.OrdinalIgnoreCase) && product == null && description == null) product = Util.Leaf(path);
+            return Match(rows.Where(r => r.Remote), signer, valid, company, product, description);
+        }
+
+        /// <summary>Timeline sources that show a program ran.</summary>
+        static readonly string[] RunSources = { "PF", "PCA", "UA", "BAM", "4688", "SYSMON", "PROC" };
+
+        /// <summary>(pure) What a file's timeline sources say about a run: "run traces: PF, BAM" or "no run trace in the time window".</summary>
+        internal static string RunTraces(IEnumerable<string> sources)
+        {
+            var had = new HashSet<string>(sources);
+            var runs = RunSources.Where(had.Contains).ToList();
+            return runs.Count > 0 ? "run traces: " + string.Join(", ", runs) : "no run trace in the time window";
+        }
+
+        /// <summary>
         /// (pure) A rebranded remote control tool by the files in its program's folder (names: file names there; client: file names in
         /// its DesktopClient subfolder). ControlR (Bitbound) keeps its libraries whatever it is renamed to: Bitbound.SimpleMessenger.dll
         /// or its own SignalR client (*.Libraries.Signalr.Client.dll) alone, *.Agent.Common.dll with a SignalR client or the Avalonia
