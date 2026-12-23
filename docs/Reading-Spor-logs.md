@@ -315,7 +315,7 @@ Detections (`1116`), actions (`1117`), failures (`!not-removed`), protection tur
 Run dialog history, Explorer address bar commands and PowerShell history (all suspicious lines and the last 15). PowerShell never saves lines with words like `password` or `token`, so an empty history does not prove that nothing was pasted. Win+R commands without PowerShell are suspicious too: `finger user@host | cmd` (CrashFix copies finger.exe to Temp as `ct.exe` first: `!lolbin-copy` in NEW FILES), `nslookup`, `cmdkey /add`, `net use` or `explorer` to a share on an Internet host. Below them: mapped drives and shares Explorer opened that are on WebDAV, an Internet host or a public IP (a NAS, SharePoint and OneDrive are only counted: normal), and the WebDAV client cache. A share is context: next to a suspicious Run dialog line it shows where the payload came from. A program in the cache (`!webdav-payload`) is usually that payload. A command typed several times is listed once, with `also: lines ...` below it. Lines that only check for a family's files (`Test-Path ...`, often a helper's own check) are no known-malware finding; a comment after the list names them.
 
 ### REMOTE ACCESS
-Webcam and microphone use per program, and traces of AnyDesk, TeamViewer, ScreenConnect, RustDesk, NetSupport, Atera, MeshAgent and others: connection logs, server and account settings, file transfers.
+Webcam and microphone use per program, and traces of AnyDesk, TeamViewer, UltraViewer, ScreenConnect, RustDesk, NetSupport, Atera, MeshAgent and others: connection logs, server and account settings, file transfers.
 **Ask the user whether they know the tool and the connections.** Scammers use legitimate remote access tools.
 
 ### NETWORK

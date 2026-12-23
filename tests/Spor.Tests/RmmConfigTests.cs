@@ -81,6 +81,32 @@ namespace Spor.Tests
         }
 
         [Fact]
+        public void UltraViewerLogLines()
+        {
+            var c = RmmConfigs.UltraViewerConnection("18/08/25 11:14:31|in|304|123456789").Value;
+            Assert.Equal(("18/08/25", "11:14:31", "in", "304", "123456789"), c);
+            Assert.Equal("out", RmmConfigs.UltraViewerConnection("07/11/24 08:55:08|out|379|987654321").Value.Dir);
+            Assert.Null(RmmConfigs.UltraViewerConnection("========= End of CMD: ========="));
+            Assert.Null(RmmConfigs.UltraViewerConnection(""));
+
+            var i = RmmConfigs.UltraViewerIn("7/9/2026 4:14:40 PM|123456789|DESKTOP-EXAMPLE|RandomPass|203.0.113.5").Value;
+            Assert.Equal(new System.DateTime(2026, 7, 9, 16, 14, 40), i.Local);
+            Assert.Equal(("7/9/2026 4:14:40 PM", "123456789", "DESKTOP-EXAMPLE", "RandomPass", "203.0.113.5"), (i.Time, i.RemoteId, i.Computer, i.Auth, i.Ip));
+            // older versions write no IP
+            Assert.Equal("", RmmConfigs.UltraViewerIn("3/28/2025 3:49:08 PM|111222333|EXAMPLE-PC|RandomPass").Value.Ip);
+            Assert.Null(RmmConfigs.UltraViewerIn("   "));
+            Assert.Null(RmmConfigs.UltraViewerIn("time|not an id|x"));
+            Assert.Null(RmmConfigs.UltraViewerIn("45/45/2026 99:00|123|x").Value.Local);
+
+            // ConnectionLog writes a 4 PM connection as 04:14:40: the IN line gives it its AM/PM
+            var pm = RmmConfigs.UltraViewerConnection("09/07/26 04:14:40|in|207|123456789").Value;
+            Assert.True(RmmConfigs.UltraViewerSame(pm, i.Local.Value, "123456789"));
+            Assert.False(RmmConfigs.UltraViewerSame(pm, i.Local.Value, "999"));
+            Assert.False(RmmConfigs.UltraViewerSame(pm, i.Local.Value.AddDays(1), "123456789"));
+            Assert.False(RmmConfigs.UltraViewerSame(pm, i.Local.Value.AddSeconds(1), "123456789"));
+        }
+
+        [Fact]
         public void KnownBadSignersFromTheList()
         {
             Assert.NotNull(Rules.BadSigner("SOFTWARE AUTONOMY LLC", Rules.BadSigners));

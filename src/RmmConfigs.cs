@@ -116,5 +116,51 @@ namespace Spor
             }
             return (full ?? fullAny, view ?? viewAny);
         }
+
+        static readonly Regex UvConn = new Regex(@"^\s*(\d{1,2}/\d{1,2}/\d{2,4})\s+(\d{1,2}):(\d{2}:\d{2})\|(in|out)\|([^|]*)\|(\d+)", Util.RX);
+
+        /// <summary>
+        /// A line of UltraViewer's ConnectionLog.log (install folder): "18/08/25 11:14:31|in|304|118057438" = date (dd/MM/yy) and
+        /// clock, direction, a number of unknown meaning (shown raw), remote ID. The hour is 12-hour without AM/PM (a 4 PM connection
+        /// is "04:14:40"), so the time cannot be placed on its own: Clock is "h:mm:ss" with the hour as written. Null for other lines.
+        /// </summary>
+        internal static (string Date, string Clock, string Dir, string Field3, string RemoteId)? UltraViewerConnection(string line)
+        {
+            var m = UvConn.Match(line ?? "");
+            if (!m.Success) return null;
+            return (m.Groups[1].Value, int.Parse(m.Groups[2].Value) + ":" + m.Groups[3].Value, m.Groups[4].Value.ToLowerInvariant(),
+                    m.Groups[5].Value.Trim(), m.Groups[6].Value);
+        }
+
+        /// <summary>
+        /// A line of UltraViewer's Connection_IN_Log.txt (Roaming\UltraViewer): "8/18/2025 11:14:31 AM|118057438|DESKTOP-X|RandomPass|203.0.113.5"
+        /// = time as written (and parsed, local), remote ID, remote computer, how the partner logged in (RandomPass: the session password the user read out),
+        /// remote IP (missing in older versions). Time null when it parses neither as M/d/yyyy h:mm:ss tt nor in the PC's culture.
+        /// Null for lines that are not connections.
+        /// </summary>
+        internal static (string Time, DateTime? Local, string RemoteId, string Computer, string Auth, string Ip)? UltraViewerIn(string line)
+        {
+            var p = (line ?? "").Trim().Split('|').Select(x => x.Trim()).ToArray();
+            if (p.Length < 3 || !Regex.IsMatch(p[1], @"^\d+$") || !Regex.IsMatch(p[0], @"\d")) return null;
+            DateTime t;
+            DateTime? local = DateTime.TryParseExact(p[0], new[] { "M/d/yyyy h:mm:ss tt", "M/d/yyyy H:mm:ss" }, System.Globalization.CultureInfo.InvariantCulture,
+                                                     System.Globalization.DateTimeStyles.None, out t) ? t
+                            : DateTime.TryParse(p[0], System.Globalization.CultureInfo.CurrentCulture, System.Globalization.DateTimeStyles.None, out t) ? t
+                            : (DateTime?)null;
+            return (p[0], local, p[1], p[2], p.Length > 3 ? p[3] : "", p.Length > 4 ? p[4] : "");
+        }
+
+        /// <summary>
+        /// The ConnectionLog.log line is the IN-log connection: same remote ID, same day (dd/MM/yy) and the same clock with the hour
+        /// taken mod 12. Gives the ConnectionLog line its AM/PM.
+        /// </summary>
+        internal static bool UltraViewerSame((string Date, string Clock, string Dir, string Field3, string RemoteId) conn, DateTime inLocal, string inRemoteId)
+        {
+            if (conn.RemoteId != inRemoteId) return false;
+            if (!DateTime.TryParseExact(conn.Date, new[] { "dd/MM/yy", "d/M/yy", "dd/MM/yyyy", "d/M/yyyy" }, System.Globalization.CultureInfo.InvariantCulture,
+                                        System.Globalization.DateTimeStyles.None, out var d) || d.Date != inLocal.Date) return false;
+            var c = conn.Clock.Split(':');
+            return int.Parse(c[0]) % 12 == inLocal.Hour % 12 && c[1] == inLocal.ToString("mm") && c[2] == inLocal.ToString("ss");
+        }
     }
 }

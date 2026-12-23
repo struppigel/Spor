@@ -31,6 +31,7 @@ Syncro	remote	*	Syncro|Kabuto	syncro|kabuto|repairtech
 PDQ	remote	PDQ.com		pdq
 Tiflux	remote	*	Tiflux	tiflux
 UltraVNC	remote	uvnc		uvnc|ultravnc|winvnc
+UltraViewer	remote	*	UltraViewer	ultraviewer|ultraview
 N-able	remote	*	N-able|N-central|Take Control	n-able|solarwinds|ncentral|n-central|advancedmonitoringagent|basupsrvc|take ?control|mspa
 NinjaOne	remote	NinjaRMM		ninja
 Level	remote	Level Software		level

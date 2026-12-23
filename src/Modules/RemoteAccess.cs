@@ -11,7 +11,7 @@ namespace Spor.Modules
     /// <summary>
     /// RAT / remote access:
     ///  - Programs that used webcam or microphone (CapabilityAccessManager, all users): last use per program, newest Max programs
-    ///  - Remote access tools (RMM): AnyDesk/TeamViewer connection logs and AnyDesk file transfers, ScreenConnect relay + Application
+    ///  - Remote access tools (RMM): AnyDesk/TeamViewer/UltraViewer connection logs and AnyDesk file transfers, ScreenConnect relay + Application
     ///    log events, Splashtop event logs, Radmin log, Atera account, NetSupport/MeshAgent/RustDesk server found in configs by content
     ///    (also renamed ones), other RMM folders: newest log/config files with lines containing public IPs. Times as written by the tool.
     /// </summary>
@@ -249,6 +249,8 @@ namespace Spor.Modules
                 catch (Exception e) { c.Err.Add("TeamViewer: " + e.Message); }
             }
 
+            try { UltraViewer(); } catch (Exception e) { c.Err.Add("UltraViewer: " + e.Message); }
+
             // ScreenConnect: relay host from the service command line (h=...&p=...), connections from the Application log (100 connected, 101 disconnected, 201 file transfer)
             try
             {
@@ -349,7 +351,7 @@ namespace Spor.Modules
                 foreach (var d in sub)
                 {
                     var name = Path.GetFileName(d);
-                    if (!Rmm.IsMatch(name) || Regex.IsMatch(name, "anydesk|teamviewer", Util.RX)) continue;
+                    if (!Rmm.IsMatch(name) || Regex.IsMatch(name, "anydesk|teamviewer|ultraviewer", Util.RX)) continue;
                     try
                     {
                         if ((new DirectoryInfo(d).Attributes & FileAttributes.ReparsePoint) != 0) continue;
@@ -378,9 +380,71 @@ namespace Spor.Modules
             try { Action1(); } catch (Exception e) { c.Err.Add("Action1: " + e.Message); }
             try { UltraVnc(); } catch (Exception e) { c.Err.Add("UltraVNC: " + e.Message); }
             c.Out.Comment($"Checked {nchk} .ini/.msh/.toml files for server settings ({cfgsec:N1} s; with the RMM folder scan {sw.Elapsed.TotalSeconds:N1} s).");
-            rt.WriteTo(c.Out, "no connection logs, settings or folders of AnyDesk, TeamViewer, ScreenConnect, Splashtop, Radmin, Atera, NetSupport, MeshAgent, RustDesk, SimpleHelp, Datto RMM, Action1, UltraVNC, ControlR or other RMM tools");
+            rt.WriteTo(c.Out, "no connection logs, settings or folders of AnyDesk, TeamViewer, UltraViewer, ScreenConnect, Splashtop, Radmin, Atera, NetSupport, MeshAgent, RustDesk, SimpleHelp, Datto RMM, Action1, UltraVNC, ControlR or other RMM tools");
             c.Out.Lines.AddRange(after.Lines);
         }
+
+        /// <summary>
+        /// UltraViewer: each user's Roaming\UltraViewer\Connection_*_Log.txt (incoming: time, remote ID, computer, login, IP) and
+        /// ConnectionLog.log in the install folder (every connection, in and out, with a 12-hour clock without AM/PM). Timeline
+        /// events come from the IN log only: a ConnectionLog line cannot be placed alone, so it gets its time from the IN line of
+        /// the same connection when there is one, and is in the table either way.
+        /// </summary>
+        void UltraViewer()
+        {
+            int max = c.Opt.Max;
+            var ins = new List<(DateTime Local, string RemoteId)>();
+            foreach (var p in c.Profiles)
+            {
+                var d = Path.Combine(p.Path, @"AppData\Roaming\UltraViewer");
+                if (!Directory.Exists(d)) continue;
+                string[] files;
+                try { files = Directory.GetFiles(d, "Connection_*_Log.txt"); } catch { continue; }
+                foreach (var f in files)
+                    try
+                    {
+                        var l = Util.Lines(f).Select(RmmConfigs.UltraViewerIn).Where(x => x != null).Select(x => x.Value).ToList();
+                        var word = Regex.IsMatch(Path.GetFileName(f), "_OUT_", Util.RX) ? "outgoing" : "incoming";
+                        var t = File.GetLastWriteTimeUtc(f); any = true;
+                        rt.Add(Log.T(t), "UltraViewer", c.F(f, false).Path, Util.Plural(l.Count, word + " connection", word + " connections"));
+                        foreach (var x in l.Skip(Math.Max(0, l.Count - max)))
+                            rt.More("connection", $"{x.Time}; remote ID {x.RemoteId}; computer {Dash(x.Computer)}; login {Dash(x.Auth)}; IP {Dash(x.Ip)}");
+                        foreach (var x in l)
+                        {
+                            if (x.Local == null) continue;
+                            if (word == "incoming") ins.Add((x.Local.Value, x.RemoteId));
+                            c.Event(x.Local.Value.ToUniversalTime(), "RMM", null,
+                                text: $"UltraViewer {word} connection, remote ID {x.RemoteId} ({Dash(x.Computer)}), IP {Dash(x.Ip)}, login {Dash(x.Auth)}");
+                        }
+                        var last = l.Count > 0 ? l[l.Count - 1] : default;
+                        Found(t, $"UltraViewer: {Util.Plural(l.Count, word + " connection", word + " connections")}" +
+                                 (l.Count > 0 ? $", newest from {Dash(last.Computer)} {last.Ip}".TrimEnd() : "") + $" ({c.File(f, false)})", "file written");
+                    }
+                    catch (Exception e) { c.Err.Add("UltraViewer " + f + ": " + e.Message); }
+            }
+            foreach (var pf in new[] { Ctx.Env("ProgramFiles"), Ctx.Env("ProgramFiles(x86)") }.Where(x => !string.IsNullOrEmpty(x)).Distinct(Util.IC))
+            {
+                var f = Path.Combine(pf, @"UltraViewer\ConnectionLog.log");
+                if (!File.Exists(f)) continue;
+                try
+                {
+                    var l = Util.Lines(f).Select(RmmConfigs.UltraViewerConnection).Where(x => x != null).Select(x => x.Value).ToList();
+                    var t = File.GetLastWriteTimeUtc(f); any = true;
+                    int nin = l.Count(x => x.Dir == "in"), nout = l.Count - nin;
+                    rt.Add(Log.T(t), "UltraViewer", c.F(f, false).Path, $"{Util.Plural(l.Count, "connection", "connections")} ({nin} in, {nout} out); " +
+                                                                         "time (12-hour, no AM/PM) | direction | number | remote ID");
+                    foreach (var x in l.Skip(Math.Max(0, l.Count - max)))
+                    {
+                        var same = ins.Where(i => RmmConfigs.UltraViewerSame(x, i.Local, i.RemoteId)).Select(i => (DateTime?)i.Local).FirstOrDefault();
+                        rt.More("connection", $"{x.Date} {x.Clock}{(same != null ? " (" + Log.T(same.Value.ToUniversalTime()) + " by the IN log)" : "")}; {x.Dir}; {Dash(x.Field3)}; remote ID {x.RemoteId}");
+                    }
+                    Found(t, $"UltraViewer connection log: {Util.Plural(l.Count, "connection", "connections")} ({nin} in, {nout} out) ({c.File(f, false)})", "file written");
+                }
+                catch (Exception e) { c.Err.Add("UltraViewer " + f + ": " + e.Message); }
+            }
+        }
+
+        static string Dash(string s) => string.IsNullOrWhiteSpace(s) ? "-" : s;
 
         static DateTime? Written(string p) { try { return File.Exists(p) ? File.GetLastWriteTimeUtc(p) : Directory.Exists(p) ? Directory.GetLastWriteTimeUtc(p) : (DateTime?)null; } catch { return null; } }
 
