@@ -59,12 +59,9 @@ namespace Spor.Modules
             Directory.CreateDirectory(dir);
             var hive = Path.Combine(dir, "Amcache.hve");
             string how = null;
-            foreach (var x in new[] { "", ".LOG1", ".LOG2" })   // the logs let Windows replay changes that are not yet in the hive file
-            {
-                if (!File.Exists(src + x)) continue;
-                try { var h = c.CopyLocked(src + x, hive + x); if (x == "") how = h; } catch { }
-            }
-            if (!File.Exists(hive)) { c.Out.None("could not copy Amcache.hve (locked, and the shadow copy and esentutl /vss failed)"); return; }
+            // a log that cannot be copied is reported (Errors); without the hive itself there is nothing to read
+            try { how = Ctx.CopyHive(src, hive, c.CopyLocked, c.Err); }
+            catch (Exception e) { c.Out.None("could not copy Amcache.hve: " + e.Message); return; }
             List<Entry> files, drv;
             try
             {

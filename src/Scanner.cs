@@ -177,6 +177,10 @@ namespace Spor
                 Files(c, log);
                 Aggr.Finish(log.Lines, filesStart, keep, false, final: false);
                 Aggr.Finish(log.Lines, 0, null, Aggr.Hide);
+                // new whitelist rules on trial: marks only, after the last step that hides marked lines
+                if (Rules.Whitelist)
+                    try { Trial.Mark(log.Lines, p => c.MarksOf(p)); }
+                    catch (Exception e) { log.Comment($"the trial of new whitelist rules failed: {e.GetType().Name}: {e.Message}"); }
                 Legend(log);
                 log.W();
                 if (c.ShadowNote != null) log.W(c.ShadowNote);

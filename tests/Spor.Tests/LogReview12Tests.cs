@@ -62,10 +62,13 @@ namespace Spor.Tests
         [Fact]
         public void ARootNamedLikeWindowsIsFakeWhateverItsAge()
         {
-            Assert.Equal(Security.FakeRootFlag, Security.RootFlag("CN=Microsoft Windows, O=Microsoft Windows, C=US", false));
-            Assert.Equal(Security.FakeRootFlag, Security.RootFlag("CN=Microsoft Windows, O=Microsoft Windows, C=US", true));
-            Assert.Equal(Security.RootCertFlag, Security.RootFlag("CN=DO_NOT_TRUST_FiddlerRoot, O=DO_NOT_TRUST", true));
-            Assert.Equal(Security.CustomRootFlag, Security.RootFlag("CN=LenovoLegionToolkit", false));
+            // the flags add up: !custom-root is on every root certificate
+            Assert.Equal(new[] { "!custom-root", "!poses-as" }, Security.RootFlags("CN=Microsoft Windows, O=Microsoft Windows, C=US", false));
+            Assert.Equal(new[] { "!custom-root", "!new-root", "!poses-as" }, Security.RootFlags("CN=Microsoft Windows, O=Microsoft Windows, C=US", true));
+            Assert.Equal(new[] { "!custom-root", "!new-root" }, Security.RootFlags("CN=DO_NOT_TRUST_FiddlerRoot, O=DO_NOT_TRUST", true));
+            Assert.Equal(new[] { "!custom-root" }, Security.RootFlags("CN=LenovoLegionToolkit", false));
+            Assert.Equal(new[] { Security.NewRootFlag }, Rules.Strong(Security.RootFlags("CN=LenovoLegionToolkit", true)));   // recent: a warning
+            Assert.Empty(Rules.Strong(Security.RootFlags("CN=LenovoLegionToolkit", false)));                                 // older: context
             Assert.Equal(new[] { Security.FakeRootFlag }, Rules.Strong(new List<string> { Security.FakeRootFlag }));
         }
 
@@ -332,9 +335,9 @@ namespace Spor.Tests
         [Fact]
         public void ARootWithMicrosoftSomewhereInItsNameIsNotFake()
         {
-            Assert.Equal(Security.CustomRootFlag, Security.RootFlag("CN=Contoso Dev, O=Microsoft Partner", false));
-            Assert.Equal(Security.RootCertFlag, Security.RootFlag("CN=Microsoft Windows Hardware Lab Kit Dev, O=Contoso", true));
-            Assert.Equal(Security.FakeRootFlag, Security.RootFlag("CN=Microsoft Root Certificate Authority 2011, O=Microsoft Corporation", false));
+            Assert.DoesNotContain(Security.FakeRootFlag, Security.RootFlags("CN=Contoso Dev, O=Microsoft Partner", false));
+            Assert.DoesNotContain(Security.FakeRootFlag, Security.RootFlags("CN=Microsoft Windows Hardware Lab Kit Dev, O=Contoso", true));
+            Assert.Contains(Security.FakeRootFlag, Security.RootFlags("CN=Microsoft Root Certificate Authority 2011, O=Microsoft Corporation", false));
         }
 
         [Fact]

@@ -43,6 +43,7 @@ Spor 0.20.0: a script (`.bat`, `.cmd`, `.ps1`, `.vbs`, `.hta`, ...) from a drop 
 ## amcache
 
 Files and drivers that Windows recorded in `Amcache.hve`, with their SHA1. Recorded does not mean executed.
+The hive's transaction logs `Amcache.hve.LOG1` and `.LOG2` are copied with it, so Windows replays entries that are not in the hive file yet (the same for `NTUSER.DAT` and `UsrClass.dat` of users who are not signed in). They are not read on their own. A log that cannot be copied is reported (`Amcache.hve.LOG1 could not be copied (...): the newest entries may be missing`), and the hive is read without it.
 When Windows recorded lots of files at once (an inventory scan), Spor collapses them to the top folders.
 Unsigned drivers and drivers outside the driver folders are flagged.
 
@@ -230,7 +231,7 @@ What each flag means: LOG-FORMAT.md. Flags from the file name are set wherever a
 
 | Flag | Set by |
 |---|---|
-| `!lolbin`, `!deceptive-name` (double extension, folder named like a file, log syntax in the name, right-to-left override, invisible character) | every module, from the file name |
+| `!lolbin`, `!deceptive-name` (double extension, folder named like a file, log syntax in the name, right-to-left override, invisible character, look-alike letters) | every module, from the file name |
 | `!usb-worm` (shortcut, autorun, hidden system item), `!disguised-icon`, `!clsid-folder`, `!ads`, `!hiding` (Explorer settings) | `usb` |
 | `!lolbin-copy` (a Windows tool under another name) | `amcache` |
 | `!suspicious-driver` (unsigned, outside the driver folders) | `amcache`, `persistence` (driver services) |
@@ -250,7 +251,7 @@ What each flag means: LOG-FORMAT.md. Flags from the file name are set wherever a
 | `!reset-hook`, `!reset-config` | `persistence` (Reset and setup hooks) |
 | `!new-in-windows` | `files` |
 | `!local-proxy`, `!proxy` | `network` (Proxy settings) |
-| `!root-cert`, `!custom-root`, `!hiding` (Settings pages), `!settings-changed` | `defender` |
+| `!custom-root`, `!new-root`, `!hiding` (Settings pages), `!settings-changed` | `defender` |
 | `!unpacked-extension`, `!dev-mode` | `downloads` (Browser extensions) |
 | `!drop-group` | `drops` |
 | `!invalid-signature`, `!known-bad-signer` | every module, when a file's signature is checked (the `[Signature]` SUMMARY lines) |

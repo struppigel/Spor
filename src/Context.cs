@@ -511,6 +511,27 @@ namespace Spor
             }
         }
 
+        /// <summary>
+        /// Copies a registry hive with its transaction logs (.LOG1, .LOG2: they let Windows replay changes that are not yet in the hive
+        /// file). A log that cannot be copied does not lose the hive: errors gets a line, a partial copy is deleted. The hive itself:
+        /// throws. copy(from, to) returns how it was copied; so does this for the hive.
+        /// </summary>
+        internal static string CopyHive(string src, string dst, Func<string, string, string> copy, List<string> errors, string whose = "")
+        {
+            var how = copy(src, dst);
+            foreach (var x in new[] { ".LOG1", ".LOG2" })
+            {
+                if (!System.IO.File.Exists(src + x)) continue;
+                try { copy(src + x, dst + x); }
+                catch (Exception e)
+                {
+                    try { System.IO.File.Delete(dst + x); } catch { }
+                    errors.Add($"{System.IO.Path.GetFileName(src)}{x}{whose} could not be copied ({e.Message}): the newest entries may be missing");
+                }
+            }
+            return how;
+        }
+
         List<Hive> classesHives;
 
         /// <summary>
@@ -534,8 +555,7 @@ namespace Spor
                         try
                         {
                             var dst = System.IO.Path.Combine(Temp, p.Sid + "_Classes.dat");
-                            foreach (var s in new[] { "", ".LOG1", ".LOG2" })
-                                if (System.IO.File.Exists(uc + s)) System.IO.File.WriteAllBytes(dst + s, ReadLocked(uc + s));
+                            CopyHive(uc, dst, (from, to) => { System.IO.File.WriteAllBytes(to, ReadLocked(from)); return null; }, Err, " of " + p.User);
                             k = Native.LoadHive(dst);
                         }
                         catch (Exception e) { Err.Add("Classes hive of " + p.User + ": " + e.Message); continue; }
@@ -564,8 +584,7 @@ namespace Spor
                         try
                         {
                             var dst = System.IO.Path.Combine(Temp, p.Sid + ".dat");
-                            foreach (var s in new[] { "", ".LOG1", ".LOG2" })   // the logs let Windows replay changes not yet in the hive file
-                                if (System.IO.File.Exists(nt + s)) System.IO.File.Copy(nt + s, dst + s, true);
+                            CopyHive(nt, dst, (from, to) => { System.IO.File.Copy(from, to, true); return null; }, Err, " of " + p.User);
                             k = Native.LoadHive(dst);
                         }
                         catch (Exception e) { Err.Add("Hive of " + p.User + ": " + e.Message); continue; }

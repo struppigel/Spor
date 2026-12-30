@@ -223,6 +223,19 @@ namespace Spor.Tests
             Assert.Equal("once", Scanner.Repeated("once", times.Take(1).ToList()));
         }
 
+        [Fact]
+        public void APersistenceFindingHasItsArguments()
+        {
+            Assert.Equal(@"arguments C:\y\z.js", Persistence.FindingDetails(@"C:\y\z.js", false, null));
+            Assert.Equal(@"arguments -x; +2 more installs", Persistence.FindingDetails("-x", false, "+2 more installs"));
+            Assert.Equal("+2 more installs", Persistence.FindingDetails("", false, "+2 more installs"));
+            Assert.Null(Persistence.FindingDetails("", false, null));
+            Assert.Null(Persistence.FindingDetails("-k netsvcs -p", true, null));   // the line names the DLL
+            Assert.Equal(@"service X (auto): C:\x\node.exe => arguments C:\y\z.js; +1 more times since 2026-10-30 02:11",
+                         Scanner.Repeated(@"service X (auto): C:\x\node.exe => arguments C:\y\z.js",
+                                          new List<DateTime> { new DateTime(2026, 10, 30, 2, 11, 27), new DateTime(2026, 10, 31, 2, 22, 38) }));
+        }
+
         // ---------------- downloads ----------------
 
         [Fact]

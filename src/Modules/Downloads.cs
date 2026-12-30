@@ -262,6 +262,14 @@ namespace Spor.Modules
             }
         }
 
+        /// <summary>
+        /// This Spor.exe, or another copy of it (OwnTool): what the helper asked for, not what malware dropped. One that is gone, so its
+        /// content is unknown, only where a user saves a download: malware may use the name in Temp and delete itself.
+        /// </summary>
+        internal static bool IsSpor(string path) =>
+            path != null && SporName.IsMatch(Util.Leaf(path)) && OwnTool(path, null, SelfPath, SelfHash) && (File.Exists(path) || SavedByUser.IsMatch(path));
+
+        static readonly Regex SavedByUser = new Regex(@"^[a-z]:\\Users\\[^\\]+\\(?:OneDrive[^\\]*\\)?(?:Downloads|Desktop)\\", Util.RX);
         static readonly Regex SporName = new Regex(@"^Spor( \(\d+\))?\.exe$", Util.RX);
         static readonly Regex FrstName = new Regex(@"^FRST(64)?(English)?( \(\d+\))?\.exe$", Util.RX);   // FRSTEnglish.exe too
 

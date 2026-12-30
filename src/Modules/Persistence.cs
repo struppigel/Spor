@@ -69,6 +69,9 @@ namespace Spor.Modules
         {
             var v = (value ?? "").Trim().Trim('"');
             v = Regex.Replace(v, @"^script:", "", Util.RX).Trim().Trim('"');
+            // "\\?\C:\x.exe" is a local file in Windows' long-path form (McAfee's TypeLib), "\\?\UNC\server\x" stays a network path
+            // (and "\\?\GLOBALROOT\...", "\\?\Volume{...}\..." stay as they are: no library is registered like that)
+            v = Regex.Replace(v, @"^\\\\\?\\(?=[a-z]:\\)", "", Util.RX);
             if (UrlTarget.IsMatch(v)) return v;
             v = Regex.Replace(v, @"\\\d+$", "");
             try { v = Environment.ExpandEnvironmentVariables(v); } catch { }
@@ -924,7 +927,7 @@ namespace Spor.Modules
                                     if (AggrProgram(c, prog, Cmd.Args(cmd), fl, mods.Count)) rt.Aggr(AggrUserApp);
                                 }
                             }
-                            if (Rules.Strong(fl).Count > 0) c.Find(t, $"Run entry {Rules.Fix(n)} = {c.File(prog)}", null, fl);   // time = key changed
+                            if (Rules.Strong(fl).Count > 0) c.Find(t, $"Run entry {Rules.Fix(n)} = {c.File(prog)}", FindingDetails(Rules.Fix(Cmd.Args(cmd)), false, null), fl);   // time = key changed
                         }
                         // late whitelist: the values a hidden same-command line had, on the line that stays (fixlists delete each value by name)
                         if (Aggr.Hide)
@@ -937,6 +940,17 @@ namespace Spor.Modules
                 catch (Exception e) { c.Err.Add(k.Name + ": " + e.Message); }
             }
             rt.WriteTo(c.Out);
+        }
+
+        /// <summary>
+        /// (pure) The details of a SUMMARY service, Run entry or Startup item line: "arguments ..." like a task's (what node.exe or cmd.exe runs), then `more`
+        /// ("+N more installs ..."); null for none. No arguments when the line names the DLL of a svchost service ("-k netsvcs").
+        /// </summary>
+        internal static string FindingDetails(string arguments, bool namesDll, string more)
+        {
+            var parts = new[] { namesDll || string.IsNullOrEmpty(arguments) ? null : "arguments " + arguments, more };
+            var details = string.Join("; ", parts.Where(p => !string.IsNullOrEmpty(p)));
+            return details.Length > 0 ? details : null;
         }
 
         void Services()
@@ -979,11 +993,14 @@ namespace Spor.Modules
                             var dllLine = cmd == dll ? Log.Item(pf.Path, pf.Status, null, Rules.FlagCol(fl)) : null;
                             var svMore = new List<(string Key, string Value)>();
                             if (dllLine != null) svMore.Add(("dll", dllLine));
+                            // what the service runs, when the program is not all of it (as on the 7045 lines below)
+                            var svArgs = Rules.Fix(Cmd.Args(ip));
+                            if (dllLine == null && svArgs.Length > 0) svMore.Add(("arguments", svArgs));
                             foreach (var m in Modules(prog)) svMore.Add(("module", m));
                             sv.Add((t, new[] { Log.T(t), kind, st, pf.Status, Rules.FlagCol(fl), Rules.Fix(n), pf.Path + (dll != null && cmd == dll ? " (svchost DLL)" : "") }, svMore));
                             if (Rules.DrivePath.IsMatch(prog)) c.Event(t, "SVC", prog, $"service {n} ({st}) changed");
                             else c.Event(t, "SVC", null, text: $"service {n} ({st}) changed: {Util.Clip(Rules.Fix(ip), 120)}");
-                            if ((Rules.Strong(fl).Count > 0 && !quietDriver) || unsignedAuto) c.Find(t, $"service {Rules.Fix(n)} ({st}): {disp}", null, fl);   // time = key changed
+                            if ((Rules.Strong(fl).Count > 0 && !quietDriver) || unsignedAuto) c.Find(t, $"service {Rules.Fix(n)} ({st}): {disp}", FindingDetails(svArgs, dllLine != null, null), fl);   // time = key changed
                         }
             }
             catch (Exception e) { c.Err.Add("Services: " + e.Message); }
@@ -1044,8 +1061,8 @@ namespace Spor.Modules
                 it.More("dll", dllLine);
                 it.More("installed again", again);
                 // what the service runs, when the program is not all of it (cmd.exe /c ..., a script host and its script)
-                var ipArgs = Cmd.Args(ip);
-                if (ipArgs.Length > 0) it.More("arguments", Rules.Fix(ipArgs));
+                var ipArgs = Rules.Fix(Cmd.Args(ip));
+                if (ipArgs.Length > 0) it.More("arguments", ipArgs);
                 foreach (var m in Modules(prog)) it.More("module", m);
                 if (Rules.DrivePath.IsMatch(prog)) c.Event(t, "SVC", prog, $"service {name} installed");
                 else c.Event(t, "SVC", null, text: $"service {name} installed: {Util.Clip(Rules.Fix(ip), 120)}", flags: fl);
@@ -1061,7 +1078,7 @@ namespace Spor.Modules
                 // the svchost DLL's own strong flags (!disguised-pe) are the finding: the SUMMARY line names the DLL
                 if (dfl != null) baseFl = baseFl.Concat(Rules.Strong(dfl).Where(x => !baseFl.Contains(x))).ToList();
                 var sumFl =(Rules.Strong(baseFl).Count > 0) || (!trusted && badSig) ? baseFl : baseFl.Concat(new[] { "!new-service" }).ToList();
-                c.Find(t, $"service installed: {Rules.Fix(name)}: {disp}" + (dllLine != null ? ", dll " + dllLine : ""), again, sumFl);
+                c.Find(t, $"service installed: {Rules.Fix(name)}: {disp}" + (dllLine != null ? ", dll " + dllLine : ""), FindingDetails(ipArgs, dllLine != null, again), sumFl);
                 e.Dispose();
             }
             if (Aggr.Hide)
@@ -1406,7 +1423,7 @@ namespace Spor.Modules
                             // a shortcut that starts a Windows tool (mshta, rundll32, ...): at least context, when nothing else flags it
                             var stFl = Rules.Flags(f.FullName).Concat(fl).ToList();
                             if (Rules.Strong(stFl).Count == 0) stFl.Add("!startup-item");
-                            c.Find(f.CreationTimeUtc, "Startup item " + c.File(f.FullName) + " -> " + c.File(prog), null, stFl);
+                            c.Find(f.CreationTimeUtc, "Startup item " + c.File(f.FullName) + " -> " + c.File(prog), FindingDetails(Rules.Fix(ta), false, null), stFl);
                         }
                     }
                     else if (!f.Extension.Equals(".lnk", StringComparison.OrdinalIgnoreCase))

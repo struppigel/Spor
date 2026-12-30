@@ -31,7 +31,8 @@ namespace Spor.Modules
 
         // ---------------- Root certificates ----------------
 
-        public const string RootCertFlag = "!root-cert";
+        /// <summary>Added in the time window (up to 0.24.1 !root-cert, instead of !custom-root).</summary>
+        public const string NewRootFlag = "!new-root";
         public const string CustomRootFlag = "!custom-root";
 
         /// <summary>
@@ -73,12 +74,17 @@ namespace Spor.Modules
         public const string FakeRootFlag = Rules.PosesAsFlag;
 
         /// <summary>
-        /// (pure) The flag of a self-signed root that is not Windows' own: !fake-root when it uses a name of Windows' own roots
-        /// ("CN=Microsoft Windows": made to sign malware so it looks like Windows), whenever it was added; else !root-cert when added in
-        /// the time window, the context flag !custom-root when older.
+        /// (pure) The flags of a self-signed root that is not Windows' own. They add up, so one rule on the first finds every one: always
+        /// the context flag !custom-root; !new-root when added in the time window; !poses-as when it uses a name of Windows' own roots
+        /// ("CN=Microsoft Windows": made to sign malware so it looks like Windows), whenever it was added.
         /// </summary>
-        internal static string RootFlag(string subject, bool inWindow) =>
-            WindowsRootName.IsMatch(subject ?? "") ? FakeRootFlag : inWindow ? RootCertFlag : CustomRootFlag;
+        internal static List<string> RootFlags(string subject, bool inWindow)
+        {
+            var fl = new List<string> { CustomRootFlag };
+            if (inWindow) fl.Add(NewRootFlag);
+            if (WindowsRootName.IsMatch(subject ?? "")) fl.Add(FakeRootFlag);
+            return fl;
+        }
 
         /// <summary>A CN or O that is exactly one of the names of Windows' own roots (not "O=Microsoft Partner", a developer's root).</summary>
         static readonly Regex WindowsRootName = new Regex(
@@ -90,8 +96,8 @@ namespace Spor.Modules
         /// <summary>
         /// Root certificates someone added: in the machine's and every user's Root store (and their Group Policy / enterprise stores),
         /// self-signed and not in Windows' AuthRoot list. A man-in-the-middle proxy installs one to read HTTPS (WEEVILPROXY: certutil
-        /// -addstore root); AV web shields, Fiddler and developer tools too. Added in the time window: !root-cert; older: the context
-        /// flag !custom-root (an infection can be older than the window).
+        /// -addstore root); AV web shields, Fiddler and developer tools too. All get the context flag !custom-root (an infection
+        /// can be older than the window), one added in the time window also !new-root (RootFlags).
         /// </summary>
         void Roots()
         {
@@ -126,9 +132,9 @@ namespace Spor.Modules
                                 // Windows' own roots by name only when old: a new self-signed "CN=Microsoft ..." root is someone's
                                 if (x.Subject != x.Issuer || WindowsOwnRoot(x.Subject, x.NotBefore)) continue;
                                 var when = Native.LastWrite(ck);
-                                var fl = new List<string> { RootFlag(x.Subject, when.HasValue && when >= c.Since) };
+                                var fl = RootFlags(x.Subject, when.HasValue && when >= c.Since);
                                 var details = $"thumbprint {thumb}; valid {x.NotBefore:yyyy-MM-dd} to {x.NotAfter:yyyy-MM-dd}";
-                                if (fl[0] == FakeRootFlag)
+                                if (fl.Contains(FakeRootFlag))
                                 {
                                     var why = "root certificate named like one of Windows' own: made to sign malware so it looks like Windows";
                                     Why.Add(Rules.Fix(x.Subject), FakeRootFlag, why);
@@ -276,7 +282,7 @@ namespace Spor.Modules
         }
 
         /// <summary>The fields of a detection event (1006-1119) and of a setting change (5007), by name: independent of the message.</summary>
-        static readonly EventLogPropertySelector DetectionFields = Ev.Fields("Threat Name", "Path", "Action Name", "Process Name"),
+        static readonly EventLogPropertySelector DetectionFields = Ev.Fields("Threat Name", "Path", "Action Name", "Process Name", "Action ID"),
                                                  ChangeFields = Ev.Fields("New Value", "Old Value");
 
         static string selfPath;
@@ -300,6 +306,13 @@ namespace Spor.Modules
         internal static string ProcessPart(string proc, string self) =>
             "process " + proc + ((!string.IsNullOrEmpty(self) && proc.Equals(self, StringComparison.OrdinalIgnoreCase)) || SporExe.IsMatch(proc)
                 ? " (Spor: Defender caught the file while Spor read it)" : "");
+
+        /// <summary>
+        /// (pure) A detection event's action for the line, or null when it says nothing: a detection has no action yet, which Windows
+        /// writes in its own language ("Not Applicable", "Nicht verfügbar"), always with action ID 9.
+        /// </summary>
+        internal static string ActionPart(string action, string actionId, bool detection) =>
+            string.IsNullOrEmpty(action) || action == "Not Applicable" || (detection && (actionId ?? "").Trim() == "9") ? null : "action " + action;
 
         const string NoName = "(name not readable)";
 
@@ -364,7 +377,7 @@ namespace Spor.Modules
                             var what = e.Id == 1116 || e.Id == 1006 || e.Id == 1015 ? "detected" : e.Id == 1117 || e.Id == 1007 ? "action taken" : "action FAILED";
                             // the named fields first: the message is empty when Windows cannot format it (a missing or foreign-language
                             // message file), and its labels are translated on some Windows languages
-                            var dv = Ev.Values(e, DetectionFields, 4);
+                            var dv = Ev.Values(e, DetectionFields, 5);
                             var name = First(dv[0], Ev.Field(m, "Name")) ?? NoName;
                             var path = CleanPath(First(dv[1], Ev.Field(m, "Path")));
                             var act = First(dv[2], Ev.Field(m, "Action")); var proc = First(dv[3], Ev.Field(m, "Process Name"));
@@ -384,7 +397,7 @@ namespace Spor.Modules
                                 c.MarkPath(dp, DetectedFlag);
                             }
                             var rest = new List<string>();
-                            if (!string.IsNullOrEmpty(act) && act != "Not Applicable") rest.Add("action " + act);
+                            if (ActionPart(act, dv[4], what == "detected") is string ap) rest.Add(ap);
                             // the process that touched the file, unless it is the detected process itself
                             if (!string.IsNullOrEmpty(proc) && proc != "Unknown" && !more.Any(x => x.Key == "process" && SameProcess(x.Value, proc))) rest.Add(ProcessPart(proc, SelfPath));
                             text = $"Defender {what}: {name}" + (rest.Count > 0 ? " => " + string.Join("; ", rest) : "");

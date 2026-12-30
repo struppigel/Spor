@@ -49,7 +49,7 @@ namespace Spor
         }
 
         /// <summary>A path inside a line's item text: from a drive letter to a status, details, a separator or the end.</summary>
-        static readonly Regex PathIn = new Regex(@"(?<![A-Za-z])[A-Za-z]:\\.*?(?= \[| => |; |, | <==== |$)", Util.RX);
+        internal static readonly Regex PathIn =new Regex(@"(?<![A-Za-z])[A-Za-z]:\\.*?(?= \[| => |; |, | <==== |$)", Util.RX);
 
         /// <summary>
         /// (pure apart from the registry) The "why" values for one log line: the reasons registered for its flags on its subjects (the

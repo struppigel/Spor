@@ -400,6 +400,12 @@ namespace Spor
         static readonly Regex ConsonantRun = new Regex(@"[bcdfghjklmnpqrstvwxz]{4}", O);
 
         /// <summary>
+        /// Real drivers whose name looks random once it is lower case, as Amcache stores it: SEGGER's JLinkCDC.sys (bold-volcano: 12
+        /// SUMMARY lines). Without a valid signature they are still !suspicious-driver.
+        /// </summary>
+        static readonly HashSet<string> RealDriverNames = new HashSet<string> { "jlinkcdc" };
+
+        /// <summary>
         /// (pure) An all-lowercase name of 7-9 letters as cheat loaders and rootkits give their drivers (ksllxnqs, aavkswsq, lktrozkc,
         /// qhemhlne): at most two vowels, four consonants in a row and a letter pair real names never have. Checked against the 2,099
         /// driver names of the FenrisHub logs (November 2026): only the random ones; not nvlddmkm, dxgkrnl, qwavedrv, athpexnt, storqosflt.
@@ -407,6 +413,7 @@ namespace Spor
         internal static bool RandomLowerName(string stem)
         {
             if (string.IsNullOrEmpty(stem) || stem.Length < 7 || stem.Length > 9 || !stem.All(ch => ch >= 'a' && ch <= 'z')) return false;
+            if (RealDriverNames.Contains(stem)) return false;
             return stem.Count(ch => "aeiouy".IndexOf(ch) >= 0) <= 2 && ConsonantRun.IsMatch(stem) && RareBigram.IsMatch(stem);
         }
 
@@ -763,11 +770,11 @@ namespace Spor
         public static readonly Regex DriverFolder = new Regex(@"^[a-z]:\\windows\\(system32|syswow64)\\(drivers|driverstore)\\", O);
 
         /// <summary>
-        /// Defender's own scan driver, a new MpKsl&lt;hex&gt;.sys with each definition update and gone after the next (fierce-frame): a gone
-        /// file has no signature to check, so the folder (only SYSTEM writes it) and the name decide.
+        /// Defender's own scan driver, a new MpKsl&lt;hex&gt;.sys with each definition update and gone after the next (fierce-frame), or
+        /// MpKslDrv.sys under a service name MpKsl&lt;hex&gt; (mellow-elk): a gone file has no signature to check, so the folder (only SYSTEM writes it) and the name decide.
         /// </summary>
         public static readonly Regex DefenderDriver = new Regex(
-            @"^[a-z]:\\programdata\\microsoft\\windows defender\\definition updates\\[^\\]+\\mpksl[0-9a-f]+\.sys$", O);
+            @"^[a-z]:\\programdata\\microsoft\\windows defender\\definition updates\\[^\\]+\\mpksl(drv|[0-9a-f]+)\.sys$", O);
 
         /// <summary>
         /// (pure) The !runtime-loader reason of a program compiled with Bun (JavaScript in the program: payload = how Pe.BunPayload saw it)
@@ -851,6 +858,7 @@ namespace Spor
             if (Bidi.IsMatch(p)) f.Add((DeceptiveNameFlag, "right-to-left override character in the name (shown as <RLO>)"));
             if (Hiding.IsMatch(p)) f.Add((DeceptiveNameFlag, "invisible character in the name (shown as <U+XXXX>)"));
             if (EdgePart(p)) f.Add((DeceptiveNameFlag, "a name that ends in a dot or a space (Explorer cannot open or delete it)"));
+            if (LookAlikes(p) is string alike) f.Add((DeceptiveNameFlag, alike));
             f.AddRange(DriverFlagReasons(p, VulnerableDrivers));
             if (DoubleExt(p)) f.Add((DeceptiveNameFlag, "double extension (" + Dbl.Match(p).Value.Trim() + ")"));
             if (DisguisedFolder(p) is string disg) f.Add((DeceptiveNameFlag, "in a folder named like a file (" + disg + "\\)"));
@@ -861,7 +869,53 @@ namespace Spor
             return f;
         }
 
-        /// <summary>A name made to mislead: bidi override, invisible characters, double extension, a folder named like a file, log syntax.</summary>
+        /// <summary>Cyrillic and Greek capitals that look like Latin letters (compared in upper case: Amcache stores paths in lower case).</summary>
+        const string LatinLookAlikes = "\u0410\u0412\u0415\u0405\u0406\u0408\u041A\u041C\u041D\u041E\u0420\u0421\u0422\u0423\u0425\u04BA\u0500\u051A\u051C"
+                                     + "\u0391\u0392\u0395\u0396\u0397\u0399\u039A\u039C\u039D\u039F\u03A1\u03A4\u03A5\u03A7";
+        /// <summary>The Latin letter each of LatinLookAlikes looks like.</summary>
+        const string LookLike = "ABESIJKMHOPCTYXHDQW" + "ABEZHIKMNOPTYX";
+
+        /// <summary>Programs malware likes to be taken for, besides SystemNames (letters only: LookAlikes compares single words).</summary>
+        static readonly HashSet<string> ImitatedNames = new HashSet<string>(SystemNames.Select(n => n.Substring(0, n.Length - 4)), System.StringComparer.OrdinalIgnoreCase)
+        {
+            "cmd", "conhost", "powershell", "pwsh", "wscript", "cscript", "mshta", "taskmgr", "regedit", "notepad", "chrome", "msedge", "firefox", "opera", "brave",
+        };
+
+        /// <summary>The profile folder of a path: the user's name, no name malware chose.</summary>
+        static readonly Regex ProfileFolder = new Regex(@"^[a-z]:\\Users\\[^\\]+(?=\\)", O);
+
+        static readonly Regex ForeignLetter = new Regex(@"[\u0370-\u052F]", RegexOptions.CultureInvariant);
+        static readonly Regex LetterRun = new Regex(@"\p{L}+", RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// (pure) The !deceptive-name reason of a path with a word of Latin letters and Cyrillic or Greek ones that only look Latin
+        /// (tiny-stack: BOOTSEXEC-64.EXE with five Cyrillic letters, so a search for the name finds nothing), or null. Only words
+        /// that switch between the alphabets at least twice, have one such letter (not the last: a Russian ending, "Photoshopу") among at
+        /// least three Latin ones, or read as a well-known program (ImitatedNames): "ТЕСТv2" is a Russian word with a version, µTorrent
+        /// has no look-alike. Not the user's own folder.
+        /// </summary>
+        internal static string LookAlikes(string p)
+        {
+            if (string.IsNullOrEmpty(p) || !ForeignLetter.IsMatch(p)) return null;
+            bool Foreign(char ch) => ch >= '\u0370' && ch <= '\u052F';
+            foreach (Match m in LetterRun.Matches(ProfileFolder.Replace(p, "")))
+            {
+                var w = m.Value;
+                var foreign = w.Where(Foreign).ToList();
+                int latin = w.Count(ch => ch < '\u0250');
+                if (foreign.Count == 0 || latin == 0 || latin + foreign.Count != w.Length) continue;
+                // the small beta, epsilon, zeta, eta and mu look like no Latin letter (a \u03BCTorrent written with the Greek mu)
+                if (foreign.Any(ch => LatinLookAlikes.IndexOf(char.ToUpperInvariant(ch)) < 0 || "\u03B2\u03B5\u03B6\u03B7\u03BC".IndexOf(ch) >= 0)) continue;
+                int switches = Enumerable.Range(1, w.Length - 1).Count(i => Foreign(w[i]) != Foreign(w[i - 1]));
+                var reads = string.Concat(w.Select(ch => Foreign(ch) ? LookLike[LatinLookAlikes.IndexOf(char.ToUpperInvariant(ch))] : ch));
+                if (switches < 2 && !(foreign.Count == 1 && latin >= 3 && !Foreign(w[w.Length - 1])) && !ImitatedNames.Contains(reads)) continue;
+                return "Cyrillic or Greek letters that look like Latin ones in \"" + w + "\" ("
+                       + string.Join(", ", foreign.Distinct().Select(ch => "U+" + ((int)ch).ToString("X4"))) + ")";
+            }
+            return null;
+        }
+
+        /// <summary>A name made to mislead: bidi override, invisible characters, look-alike letters, double extension, a folder named like a file, log syntax.</summary>
         public const string DeceptiveNameFlag = "!deceptive-name";
 
         /// <summary>A name that imitates the log's own syntax (" => ", a status in brackets) to mislead a reader or a parser.</summary>
@@ -992,12 +1046,12 @@ namespace Spor
             "!reset-config = context: a reset or setup hook (C:\\Recovery\\OEM, Setup\\Scripts, unattend.xml) written in the time window that does nothing suspicious (a reset or reinstall writes them too)",
             "!proxy = context: a proxy is set for web traffic",
             "!dev-mode = context: browser extension developer mode is on",
-            "!custom-root = context: a self-signed root certificate that is not Windows' own (AV web shields, developer tools, or an older man-in-the-middle proxy)",
+            "!custom-root = context: a self-signed root certificate that is not Windows' own (AV web shields, developer tools, or a man-in-the-middle proxy); on every such certificate, !new-root and !poses-as are added to it",
             "!settings-changed = context: Settings pages hidden by policy (pages malware hides get !hiding)",
             "!reset-hook = what Windows runs after \"Reset this PC\", at the end of Setup or from an answer file runs code, restores a scheduled task or registry values, or (written in the time window) starts a program outside Windows; also a machine ID kept for after a reset (OldMachineGuid)",
             "!new-in-windows = in a folder new below System32 / SysWOW64, a program, module or script not validly signed by Microsoft; in a folder new directly below Windows (not one of Windows' own, not made by a Windows install or upgrade), a script or a program or module without a valid signature",
             "!local-proxy = web traffic goes through a proxy on this PC or the local network, or a proxy script (PAC): it can read and change everything (man-in-the-middle)",
-            "!root-cert = a self-signed root certificate that is not Windows' own was added in the time window (lets a proxy read HTTPS)",
+            "!new-root = a root certificate that is not Windows' own (!custom-root) was added in the time window (lets a proxy read HTTPS)",
             "!hiding = something hidden from the user or the helper (the line says what): Settings pages malware hides (network-proxy, recovery, Windows Security, Windows Update, troubleshooting), an event log cleared, Explorer settings tampered so hidden files cannot be shown (SHOWALL CheckedValue, NoFolderOptions)",
             "!unpacked-extension = browser extension loaded unpacked or from the command line, not from a store (patched wallet extensions are loaded so)",
             "!hidden-task = scheduled task hidden from the user (why: says how) that runs a program that is not trusted: set to hidden (not one of Windows'), run from the registry (TaskCache) without its task file, or with its security descriptor deleted so Task Scheduler and schtasks do not show it",

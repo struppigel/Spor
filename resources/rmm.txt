@@ -41,7 +41,7 @@ Remote Utilities	remote	*	Remote Utilities	remote utilities|rutserv|rfusclient|r
 Supremo	remote	*	Supremo	supremo
 RustDesk	remote	*	RustDesk	rustdesk
 MeshAgent	remote	*	MeshCentral|Mesh Agent	mesh
-ControlR	remote	*	ControlR	controlr
+ControlR	remote	*	\bControlR\b	controlr
 USB Network Gate	device	*	USB Network Gate	usb network gate|electronic team|eltima|usbconfig|usbservice
 FlexiHub	device	*	FlexiHub	flexihub|electronic team|eltima
 Serial to Ethernet Connector	device	*	Serial to Ethernet Connector	serial to ethernet|electronic team|eltima
