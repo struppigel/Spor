@@ -307,6 +307,21 @@ namespace Spor
         /// <summary>A name hidden with characters: bidi override or characters that never occur in normal names (Hiding).</summary>
         public static bool OddChars(string s) => Bidi.IsMatch(s ?? "") || Hiding.IsMatch(s ?? "");
 
+        /// <summary>
+        /// (pure) The folder of a path, up to and with it, whose name has only invisible or blank characters ("E:\x\&lt;U+00A0&gt;"), on
+        /// another drive than the system drive, or null: a USB worm (PlugX, ...) moves the user's files into such a folder. The path's
+        /// last part counts too when folder is true (a browsed folder), else it is the file.
+        /// </summary>
+        public static string BlankFolder(string path, string systemDrive, bool folder)
+        {
+            if (string.IsNullOrEmpty(path) || !DrivePath.IsMatch(path) || path.StartsWith((systemDrive ?? "C:") + "\\", System.StringComparison.OrdinalIgnoreCase)) return null;
+            var parts = path.Split('\\');
+            for (int i = 1; i < parts.Length - (folder ? 0 : 1); i++)
+                if (Invisible.IsMatch(parts[i]) && parts[i].All(ch => ch == ' ' || Invisible.IsMatch(ch.ToString())))
+                    return string.Join("\\", parts.Take(i + 1));
+            return null;
+        }
+
         /// <summary>Strips the per-version part of WinSxS-like folder names so noise keys collapse.</summary>
         public static readonly Regex SxsVersion = new Regex(@"_[\d.]+_(X64|X86|ARM64|NEUTRAL)_+[A-Z0-9]+", O);
 
@@ -1068,7 +1083,7 @@ namespace Spor
             "!com-hijack = COM hijacking (why: says which): a per-user COM registration overrides the machine one, or a COM type library registered as a scriptlet (script:), a URL or a script, or a per-user one that overrides the machine one: every program that uses it runs it; the file gets the flag on all its lines",
             "!from-web = Store/MSIX app installed from a web page (App Installer / ms-appinstaller link), a known malware delivery",
             "!motw-removed = a program wrote Zone.Identifier with ZoneId 0-2 (local/intranet/trusted) and no URL on a new program file, which turns off SmartScreen and download warnings",
-            "!sideload = unsigned DLL next to a validly signed program that imports it (DLL side-loading); the line names the program and any proxy evidence",
+            "!sideload = unsigned DLL next to a validly signed program that imports it, or that is persisted or running and names it in its code (DLL side-loading); the line names the program and any proxy evidence",
             DisguisedPeFlag + " = DLL under a name that is not a code type (.dat, .tmp, .bin, ...) that Windows loads as code: a svchost service's ServiceDll, a rundll32 DLL or a task's COM handler (signed or not), or an unsigned module of a running process named like data (DIRTYBULK's PUMPBENCH: System32\\x123456.dat as ServiceDll); its signature is checked by content",
             "!proxy-exec = started through a Windows program that launches programs for others (forfiles /c, pcalua -a, conhost --headless, cmd /c call, ...), from outside Windows and Program Files; on the launcher's own 4688/SYSMON line: pointed at a program outside them that runs as its own process (not a batch file cmd runs)",
             "!padded = new file inflated with one repeated byte against scanner and sandbox size limits: a program (its overlay) or data next to a new program",
@@ -1081,7 +1096,7 @@ namespace Spor
             "!renamed-persisted = persistence starts a signed program under another name than its original, in a random-looking folder of a user profile or ProgramData (a loader's signed decoy)",
             "!defender-detected = Defender detected this file (or this process): every line of the file gets the flag",
             "!in-defender-exclusion = file without a valid signature in a folder Defender excludes, or an excluded program: Defender does not scan it",
-            "!usb-worm = USB worm (why: says which): a shortcut on a drive that starts a script host, cmd, rundll32 or a file in a hidden folder, has no normal target, or is named like the drive or a hidden folder; an autorun.inf that starts something, or a MountPoints2 shell command; a hidden and system item on a removable drive or USB disk (not a Windows folder), e.g. a fake RECYCLER folder; a hidden folder in its root named without a letter or digit (_)",
+            "!usb-worm = USB worm (why: says which): a shortcut on a drive that starts a script host, cmd, rundll32 or a file in a hidden folder, has no normal target, or is named like the drive or a hidden folder; an autorun.inf that starts something, or a MountPoints2 shell command; a hidden and system item on a removable drive or USB disk (not a Windows folder), e.g. a fake RECYCLER folder; a hidden folder in its root named without a letter or digit (_); without the USB scan: a folder on another drive than the system drive with an invisible name (<U+00A0>) in jump lists or ShellBags",
             "!disguised-icon = shortcut to a program or script that shows a folder, document or drive icon",
             "!clsid-folder = folder named x.{GUID} or with a desktop.ini that sets a CLSID: Explorer shows it as something else",
             "!ads = alternate data stream (other than Zone.Identifier) on a file of a drive",

@@ -119,7 +119,7 @@ namespace Spor.Modules
                 }
                 if (c.PosesAs(path) != null) extra.Add(Rules.PosesAsFlag);   // RuntimeBroker.exe in C:\Recovery\OEM, islass.exe by "Micronsoft"
                 if (Rules.Miner(path, p.CommandLine)) extra.Add(Rules.MinerFlag);   // --algo ... --url stratum://...
-                var hits = Sideload.For(c, path);
+                var hits = Sideload.For(c, path, named: true);
                 var flags = Rules.Flags(path).Concat(extra).Distinct().ToList();
                 if (!(outside || !signedOk || argsBad || badMods.Count > 0 || hits.Count > 0 || Rules.Strong(flags).Count > 0)) continue;
                 // whitelist: a browser extension's native-messaging host, which Chrome / Edge / Brave start through cmd.exe, validly

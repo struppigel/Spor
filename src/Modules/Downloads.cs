@@ -33,9 +33,11 @@ namespace Spor.Modules
             Browsers();
             Extensions();
             Recent();
+            blankFolders.Clear();   // the window can scan twice
             JumpLists();
             Dialogs();
             ShellBags();
+            BlankFindings();
             WebCache();
             Images();
             Archivers();
@@ -402,6 +404,42 @@ namespace Spor.Modules
             return d;
         }
 
+        /// <summary>Folders with an invisible name on other drives (Rules.BlankFolder), with the time of every line that shows one.</summary>
+        readonly Dictionary<string, List<DateTime?>> blankFolders = new Dictionary<string, List<DateTime?>>(Util.IC);
+
+        const string BlankReason = "folder with an invisible name on another drive (a USB worm's folder for the user's files)";
+
+        /// <summary>!usb-worm with its reason for a jump list or ShellBags path in such a folder, else null.</summary>
+        List<string> BlankFlag(string path, bool folder, DateTime? t, string shown)
+        {
+            var b = Rules.BlankFolder(path, c.SystemDrive, folder);
+            if (b == null) return null;
+            if (!blankFolders.TryGetValue(b, out var times)) blankFolders[b] = times = new List<DateTime?>();
+            times.Add(t);
+            Why.Add(shown, Usb.WormFlag, BlankReason);
+            return new List<string> { Usb.WormFlag };
+        }
+
+        /// <summary>One SUMMARY line per folder with an invisible name, at its last time, however many lines show it.</summary>
+        void BlankFindings()
+        {
+            foreach (var kv in blankFolders.OrderBy(k => k.Key, Util.IC))
+            {
+                var (last, details) = BlankDetails(kv.Value);
+                var item = "folder with an invisible name: " + Rules.Fix(kv.Key) + "\\";
+                c.Find(last, item, details, new List<string> { Usb.WormFlag });
+            }
+        }
+
+        /// <summary>(pure) The SUMMARY time and details of a folder's lines: "97 entries in jump lists and ShellBags, first ..., last ...".</summary>
+        internal static (DateTime? Last, string Details) BlankDetails(ICollection<DateTime?> seen)
+        {
+            var times = seen.Where(x => x.HasValue).OrderBy(x => x).ToList();
+            var d = Util.Plural(seen.Count, "entry", "entries") + " in jump lists and ShellBags";
+            if (times.Count == 0) return (null, d);
+            return (times[times.Count - 1], d + ", first " + Log.T(times[0]) + ", last " + Log.T(times[times.Count - 1]));
+        }
+
         void JumpLists()
         {
             c.Out.Sub(Rules.Whitelist ? "Files opened with programs (jump lists): executables, scripts, archives, disk images, and anything on a removable drive, a network share or in an archive's temp folder"
@@ -450,8 +488,9 @@ namespace Spor.Modules
                     !string.IsNullOrEmpty(r.E.Host) && !r.E.Host.Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase) ? "made on " + r.E.Host : null,
                 }.Where(x => x != null));
                 var f = Rules.DrivePath.IsMatch(r.E.Path) ? c.F(r.E.Path) : (Path: Rules.Fix(r.E.Path), Status: "-");
-                t.Add(Log.T(r.T), r.User, r.App, f.Status, Rules.FlagCol(fl), f.Path, details);
-                if (Rules.DrivePath.IsMatch(r.E.Path)) c.Event(r.T, "JMP", r.E.Path, "opened (jump list" + (where != null ? ", " + where : "") + ")");
+                var blank = BlankFlag(r.E.Path, false, r.T, f.Path);
+                t.Add(Log.T(r.T), r.User, r.App, f.Status, Rules.FlagCol(blank == null ? fl : fl.Concat(blank)), f.Path, details);
+                if (Rules.DrivePath.IsMatch(r.E.Path)) c.Event(r.T, "JMP", r.E.Path, "opened (jump list" + (where != null ? ", " + where : "") + ")", blank);
                 else c.Event(r.T, "JMP", null, text: "opened (jump list): " + Rules.Fix(r.E.Path));
             }
             t.WriteTo(c.Out);
@@ -560,8 +599,10 @@ namespace Spor.Modules
             if (rows.Count > shown.Count) c.Out.Comment($"{rows.Count - shown.Count} more such folders, older: not listed.");
             foreach (var r in shown)
             {
-                t.Add(Log.T(r.T), r.User, Rules.FlagCol(Rules.Flags(r.Path + "\\")), Rules.Fix(r.Path) + "\\");
-                c.Event(r.T, "BAG", null, text: "folder browsed in Explorer: " + Rules.Fix(r.Path) + "\\");
+                var fl = Rules.Flags(r.Path + "\\");
+                var blank = BlankFlag(r.Path, true, r.T, Rules.Fix(r.Path));
+                t.Add(Log.T(r.T), r.User, Rules.FlagCol(blank == null ? fl : fl.Concat(blank)), Rules.Fix(r.Path) + "\\");
+                c.Event(r.T, "BAG", null, text: "folder browsed in Explorer: " + Rules.Fix(r.Path) + "\\", flags: blank);
             }
             t.WriteTo(c.Out);
         }

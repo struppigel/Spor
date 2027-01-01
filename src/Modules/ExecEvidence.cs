@@ -38,11 +38,11 @@ namespace Spor.Modules
         {
             c = ctx; noise = Rules.Noise(Whitelist.Noise("exec"));
             var hives = c.Hives;
+            // PCA, UserAssist and BAM are read first, then the signatures Keep asks for are checked on several threads, then kept or not
+            var runs = new List<(DateTime T, string Src, string User, string P, string X)>();
             void AddEv(DateTime? t, string src, string user, string p, string x)
             {
-                if (!t.HasValue || t.Value < c.Since || !Keep(p)) return;
-                var extra = string.Join(" ", new[] { c.MultiUser ? user : "", x }.Where(s => !string.IsNullOrEmpty(s)));
-                c.Event(t, src, p, extra.Length > 0 ? (src == "PCA" ? "PCA: " : src + " ") + extra : null);
+                if (t.HasValue && t.Value >= c.Since) runs.Add((t.Value, src, user, p, x));
             }
 
             // ---- PCA ----
@@ -127,6 +127,14 @@ namespace Spor.Modules
                 catch (Exception e) { c.Err.Add("BAM: " + e.Message); }
             }
 
+            c.PrewarmSignatures(runs.Select(r => r.P).Where(NeedsSignature));
+            foreach (var r in runs)
+            {
+                if (!Keep(r.P)) continue;
+                var extra = string.Join(" ", new[] { c.MultiUser ? r.User : "", r.X }.Where(s => !string.IsNullOrEmpty(s)));
+                c.Event(r.T, r.Src, r.P, extra.Length > 0 ? (r.Src == "PCA" ? "PCA: " : r.Src + " ") + extra : null);
+            }
+
             // ---- ShimCache ----
             var shim = new List<Row>(); int nshim = 0; string shimNote = "";
             try
@@ -138,6 +146,7 @@ namespace Spor.Modules
                     if (raw != null && raw.Length >= 4 && raw.Length <= BitConverter.ToInt32(raw, 0))
                         shimNote = $"ShimCache is empty (only the {raw.Length}-byte header): Windows saves it at a full shutdown or restart; with Fast Startup, a shutdown does not count.";
                     var seen = new HashSet<string>(Util.IC);
+                    c.PrewarmSignatures(all.Where(e => e.M.HasValue && e.M.Value >= c.Since && e.P.IndexOf('\t') < 0).Select(e => c.Long(e.P)).Where(NeedsSignature));
                     foreach (var e in all)
                     {
                         if (e.P.IndexOf('\t') >= 0) continue;   // packaged (Store) apps
@@ -161,6 +170,7 @@ namespace Spor.Modules
                     using (var k = h.Root.OpenSubKey(@"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Compatibility Assistant\Store"))
                     {
                         if (k == null) continue;
+                        c.PrewarmSignatures(k.GetValueNames().Select(v => c.Long(v)).Where(NeedsSignature));
                         foreach (var v in k.GetValueNames()) { ncas++; var p = c.Long(v); if (Keep(p)) cas.Add(new Row { P = p, User = h.User }); }
                     }
                 }
@@ -383,6 +393,13 @@ namespace Spor.Modules
                 return nw != null && !Names.RandomFolder(nw) && Signature.Check(nw).Valid;
             }
             catch { return false; }
+        }
+
+        /// <summary>Whether Keep checks the signature: no flag, and in a known-noise folder or a trusted location (as in Hot).</summary>
+        bool NeedsSignature(string p)
+        {
+            var m = Rules.DrivePath.Match(p ?? "");
+            return Rules.Whitelist && m.Success && (noise.IsMatch(m.Groups[2].Value) || Rules.Trusted.IsMatch(m.Groups[2].Value)) && Rules.Flags(p).Count == 0;
         }
 
         /// <summary>2 = show, 1 = known noise (counted), 0 = trusted (ignored)</summary>

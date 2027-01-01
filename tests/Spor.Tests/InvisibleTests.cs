@@ -68,5 +68,34 @@ namespace Spor.Tests
             Assert.False(Usb.EdgeName(".git"));
             Assert.False(Usb.EdgeName("a b"));
         }
+
+        /// <summary>A USB worm's folder in jump lists and ShellBags, without the USB module.</summary>
+        [Theory]
+        [InlineData("E:\\\u00A0", true, "E:\\\u00A0")]
+        [InlineData("E:\\DATA_X\\\u00A0\\a.pdf", false, "E:\\DATA_X\\\u00A0")]
+        [InlineData("G:\\\u00A0\\docs\\b", true, "G:\\\u00A0")]
+        [InlineData("E:\\Page\u00A0Title\\x.exe", false, null)]
+        [InlineData("E:\\Page\u00A0Title.exe", false, null)]
+        [InlineData("E:\\\u00A0", false, null)]            // a file's own name
+        [InlineData("C:\\x\\\u00A0\\a.pdf", false, null)]    // the system drive
+        [InlineData("E:\\_\\a.pdf", false, null)]
+        [InlineData(null, true, null)]
+        public void BlankFolder(string path, bool folder, string found) => Assert.Equal(found, Rules.BlankFolder(path, "C:", folder));
+
+        [Fact]
+        public void BlankFolderHasOneSummaryLine()
+        {
+            var a = new System.DateTime(2025, 3, 30, 14, 54, 2); var b = new System.DateTime(2026, 12, 12, 2, 12, 40);
+            var d = Downloads.BlankDetails(new System.DateTime?[] { b, null, a });
+            Assert.Equal(b, d.Last);
+            Assert.Equal("3 entries in jump lists and ShellBags, first 2025-03-30 14:54:02, last 2026-12-12 02:12:40", d.Details);
+
+            Scanner.Row Row(string src, string obj, params string[] flags) => new Scanner.Row { Src = src, Obj = obj, Flags = new System.Collections.Generic.List<string>(flags) };
+            Assert.True(Scanner.BlankFolderOnly(Row("BAG", "folder browsed in Explorer: E:\\<U+00A0>\\", "!usb-worm")));
+            Assert.True(Scanner.BlankFolderOnly(Row("JMP", "E:\\<U+00A0>\\a.pdf", "!usb-worm")));
+            Assert.False(Scanner.BlankFolderOnly(Row("JMP", "E:\\<U+00A0>\\a.exe", "!usb-worm", "!known-malware")));
+            Assert.False(Scanner.BlankFolderOnly(Row("JMP", "E:\\<U+00A0>\\a.exe", "!abused-tld")));
+            Assert.False(Scanner.BlankFolderOnly(Row("LNK", "E:\\a.lnk", "!usb-worm")));
+        }
     }
 }

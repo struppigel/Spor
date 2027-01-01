@@ -30,7 +30,7 @@ Format:    one item per line: time [sources] item [status] => details <==== flag
 | `Options` | The time window, 30 days by default. If the infection is older, ask for a run with a longer time window. `whitelist on` means that known good files are hidden, see section 7. |
 | `Error:` lines | Something went wrong before the scan. Sections can also end with `--- Errors ---`. An error means that part may be incomplete. |
 
-The last line, `End of log. Scan took … (prefetch 9.4 s, …)`, lists every module that ran. If a module is missing, it was switched off.
+The last line, `End of log. Scan took … (prefetch 9.4 s, …)`, lists every module that ran, and the steps before and after them (`startup`, `correlate`, `timeline`, `autodetect`). If a module is missing, it was switched off.
 
 ---
 
@@ -190,7 +190,7 @@ When a copied file was seen by another source too, there is no `[SC]` line at th
 | `!deceptive-name` (log syntax in the name) | the path contains ` => ` or text like `[gone]` | High, the name was made to mislead someone who reads the log |
 | `!motw-removed` | a new program, script or shortcut has a Zone.Identifier with zone 0-2 and no URL | High. Browsers write zone 3 with a URL; a dropper wrote the low zone to turn off SmartScreen and the download warning. |
 | `!disguised-pe` | a DLL named like a data file (`.dat`, `.tmp`, ...) that Windows loads as code: a svchost service's ServiceDll, a COM handler, a rundll32 DLL, a module of a running process | High. Legitimate DLLs are named `.dll` (or a known code type like `.ax`, `.node`). For a svchost service (`dll:` line), remove the service and the file; DIRTYBULK's PUMPBENCH is `x` + 6 digits `.dat` in System32. |
-| `!sideload` | an unsigned DLL next to a signed program that imports it | High. The DLL line names the program; `proxy DLL, forwards to …` or `exports forwarded: N of M` means the DLL passes the real functions on to the original so the program keeps working. Remove the DLL, the program and the folder; the signed program is only the host. |
+| `!sideload` | an unsigned DLL next to a signed program that imports it, or names it in its code (persisted and running programs) | High, a little less for `named in the program, loaded at run time`: an unsigned plugin of a normal program looks the same. The DLL line names the program; `proxy DLL, forwards to …` or `exports forwarded: N of M` means the DLL passes the real functions on to the original so the program keeps working. Remove the DLL, the program and the folder; the signed program is only the host. |
 | `!proxy-exec` | a running program outside Windows and Program Files was started through `forfiles /c`, `cmd /c call`, `pcalua -a`, `conhost --headless`, … | High, used to hide the real parent |
 | `!padded` | a new file is hundreds of MB of one repeated byte | High for programs and for data next to a new program: made too big for scanners and sandboxes. |
 | `!fake-image` | a new file right in AppData or ProgramData is named like an image, but holds something else | High. Usually a loader's key or encrypted data: look at the lines created in the same minute. |
@@ -223,6 +223,7 @@ When a copied file was seen by another source too, there is no `[SC]` line at th
 | `!disguised-icon` | a shortcut to a program or script shows a folder, document or drive icon | High |
 | `!usb-worm` (autorun) | autorun.inf that starts something, or a MountPoints2 shell command | High |
 | `!usb-worm` (hidden system item) | a hidden and system item on a USB drive or USB disk | High for folders and programs. Explorer does not show these even with "show hidden files". Also a hidden folder in the root named without a letter or digit (`_`). |
+| `!usb-worm` (invisible folder name) | files opened or folders browsed in a folder with an invisible name on another drive (`E:\<U+00A0>\`) | High: the stick was infected when it was used here. The folder holds the user's own files. |
 | `!clsid-folder` | a folder that Explorer shows as something else (`x.{GUID}`, or a desktop.ini with a CLSID) | High on USB drives |
 | `!ads` | an unusual alternate data stream on a file of a USB drive or a drive root | Medium. Read the stream name and size in the line. |
 | `!hiding` (Explorer settings) | Explorer was changed so hidden files cannot be shown | High |
@@ -305,7 +306,7 @@ Programs running now from outside Windows and Program Files, unsigned ones, LOLB
 
 ### PERSISTENCE
 Run keys (all entries), services and tasks outside trusted locations, recently installed services (event 7045), Task Scheduler events (also **deleted** tasks), Startup folders and WMI subscriptions.
-Look for programs in AppData, ProgramData or Temp, random names, hidden tasks (`info: hidden`), and arguments that run scripts or encoded PowerShell. Services hosted by svchost.exe have an indented `dll:` line with the DLL that actually runs. A `module:` line is an unsigned DLL the program side-loads (`!sideload`).
+Look for programs in AppData, ProgramData or Temp, random names, hidden tasks (`info: hidden`), and arguments that run scripts or encoded PowerShell. Services hosted by svchost.exe have an indented `dll:` line with the DLL that actually runs. A `module:` line is an unsigned DLL the program side-loads (`!sideload`). `folder file:` lines list what lies next to the program of a suspicious Run entry.
 
 **Reset and setup hooks** (Spor 0.9.0): what Windows runs by itself after "Reset this PC" (`C:\Recovery\OEM\ResetConfig.xml` and its scripts), at the end of Setup (`SetupComplete.cmd`) and from answer files (`unattend.xml`, `autounattend.xml`, also in the root of a USB stick). `!reset-hook` means it runs code or restores a task or registry values, or was written recently: malware uses it to survive a reset or a clean reinstall (WEEVILPROXY copies its task, a `.reg` export and a `.cmd` there, and drops a hidden `autounattend.xml` next to `\sources\boot.wim` on every drive). **A reset does not remove such malware: remove the hook files first.** `!reset-config` is context: a hook written recently that does nothing suspicious (a reset or reinstall writes them too); read the `command:` lines. `created in the time window (file last changed <time>)` in SUMMARY: the file was copied there recently with its old modification time, as a PC maker's update does; the line has the creation time, the PERSISTENCE row the modification time (Spor 0.23.0). A PC maker's older scripts, answer files and task copies (`AfterImageApply_*.cmd`, Lenovo's `scripts\FACTORY_POST`, the factory copy of `C:` in `C:\Recovery\OEM\C`) are listed without a flag, its other old files only as a count.
 

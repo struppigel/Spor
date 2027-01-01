@@ -198,6 +198,11 @@ namespace Spor.Modules
             }
             bool IsScan(int run) => run > 0 && fb.Runs[run - 1].Count >= o.Batch;
 
+            // the signatures Hot asks for below, on several threads first: programs outside scans, any signable file in a known-noise folder
+            if (Rules.Whitelist)
+                c.PrewarmSignatures(files.Where(e => e.Time >= c.Since).Select(e => (P: Pth(e), Scan: IsScan(fb.Run(e))))
+                    .Where(x => Rules.DrivePath.Match(x.P) is var m && m.Success && ((!x.Scan && Exe.IsMatch(x.P)) || noise.IsMatch(m.Groups[2].Value))).Select(x => x.P));
+
             var qk = new Dictionary<string, int>(Util.IC);
             var rc = new Dictionary<int, int>();
             var rows = new List<Row>();
@@ -271,11 +276,13 @@ namespace Spor.Modules
             }
 
             var odd = new List<(DateTime T, string P, List<string> F, string I, bool Quiet)>();
+            bool Inbox(Entry e) => Convert.ToInt32(e.G("DriverInBox") ?? 0) == 1;
+            string DriverPath(Entry e) => Regex.Replace(e.Key.Replace('/', '\\'), @"^\\\?\?\\", "");
+            c.PrewarmSignatures(drv.Where(e => !(Rules.Whitelist && Inbox(e))).Select(DriverPath));
             foreach (var e in drv)
             {
-                bool inbox = Convert.ToInt32(e.G("DriverInBox") ?? 0) == 1;
-                if (inbox && Rules.Whitelist) continue;
-                var p = Regex.Replace(e.Key.Replace('/', '\\'), @"^\\\?\?\\", "");
+                if (Inbox(e) && Rules.Whitelist) continue;
+                var p = DriverPath(e);
                 // signed or not: the file's real signature if it is still there (the company name is just metadata anyone can write)
                 var sg = e.G("DriverSigned");
                 bool uns = File.Exists(p) ? !c.SignedOk(p) : sg != null && Convert.ToInt32(sg) != 1;

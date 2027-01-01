@@ -34,10 +34,11 @@ namespace Spor
         public PeInfo Pe => pe.Value;
     }
 
-    /// <summary>A validly signed program next to an unsigned DLL it imports.</summary>
+    /// <summary>A validly signed program next to an unsigned DLL it imports or names in its code (Named).</summary>
     sealed class SideloadHit
     {
         public PeFile Host, Dll;
+        public bool Named;                        // not imported: the DLL's name is in the program's code (LoadLibrary at run time)
         public string ProxyFile, ProxyOriginal;   // a validly signed DLL in the folder whose original name is the side-loaded DLL's name
         public int Forwarded, Exports;            // of the side-loaded DLL: exports that only forward or jump, all named exports
 
@@ -50,7 +51,9 @@ namespace Spor
 
         /// <summary>Details of the DLL's line. No status words in brackets: parsers read those as the line's status.</summary>
         public string DllDetails =>
-            "loaded by " + Host.Name + (string.IsNullOrEmpty(Host.Signer) ? "" : " (signed by " + Host.Signer + ")") + (Evidence != null ? "; " + Evidence : "");
+            "loaded by " + Host.Name + (string.IsNullOrEmpty(Host.Signer) ? "" : " (signed by " + Host.Signer + ")") + (Named ? "; " + NamedText : "") + (Evidence != null ? "; " + Evidence : "");
+
+        public const string NamedText = "named in the program, loaded at run time";
 
         public string HostDetails => "side-loads " + Dll.Name;
     }
@@ -59,6 +62,8 @@ namespace Spor
     /// DLL side-loading (search-order hijacking): a validly signed program, outside Windows and Program Files, imports a DLL that sits next
     /// to it and is not validly signed. Windows loads the DLL from the program's folder first, so the signed program runs the attacker's code.
     /// A proxy DLL forwards the real exports to the renamed original, so the program keeps working.
+    /// Some hosts load their DLL with LoadLibrary, so it is in no import table (PlugX: Word 2007's WINWORD.exe): for programs that are
+    /// persisted or running, an unsigned DLL counts too when its name is in the program's code (NamesIn).
     /// </summary>
     static class Sideload
     {
@@ -93,26 +98,77 @@ namespace Spor
         /// <summary>
         /// The side-loaded DLLs of a host program (pure: everything comes from the records). host: an .exe outside trusted locations and
         /// validly signed (an unsigned host is visible anyway and abuses no trust). folderDlls: the DLLs in the host's folder.
-        /// Plugin DLLs that a program loads with LoadLibrary (NSIS, Inno Setup) are not imported, so they never match.
+        /// Plugin DLLs that a program loads with LoadLibrary (NSIS, Inno Setup) are not imported, so they never match without `named`:
+        /// the names of DLLs in the program's code (NamesIn), given only for persisted and running programs.
         /// </summary>
-        public static List<SideloadHit> Decide(PeFile host, IEnumerable<PeFile> folderDlls, ICollection<string> knownDlls)
+        public static List<SideloadHit> Decide(PeFile host, IEnumerable<PeFile> folderDlls, ICollection<string> knownDlls, ICollection<string> named = null)
         {
             var hits = new List<SideloadHit>();
             if (host == null || !host.Path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || Rules.InTrustedLocation(host.Path)) return hits;
             var dlls = folderDlls.Where(d => !d.Path.Equals(host.Path, StringComparison.OrdinalIgnoreCase)).ToList();
             var candidates = host.Pe.Imports.Where(i => !Ignored(i, knownDlls))
                 .Select(i => dlls.FirstOrDefault(d => d.Name.Equals(i, StringComparison.OrdinalIgnoreCase))).Where(d => d != null).ToList();
+            int imported = candidates.Count;
+            if (named != null)
+                candidates.AddRange(dlls.Where(d => !candidates.Contains(d) && !Ignored(d.Name, knownDlls) && named.Contains(d.Name, Util.IC)).ToList());
             if (candidates.Count == 0 || !host.SignedValid) return hits;
-            foreach (var dll in candidates)
+            for (int i = 0; i < candidates.Count; i++)
             {
+                var dll = candidates[i];
                 if (dll.SignedValid || dll.Unknown) continue;
-                var hit = new SideloadHit { Host = host, Dll = dll, Exports = dll.Pe.Exports.Count, Forwarded = dll.Pe.ForwardedExports };
+                var hit = new SideloadHit { Host = host, Dll = dll, Named = i >= imported, Exports = dll.Pe.Exports.Count, Forwarded = dll.Pe.ForwardedExports };
                 var proxy = dlls.FirstOrDefault(d => d != dll && !d.Name.Equals(dll.Name, StringComparison.OrdinalIgnoreCase)
                                                      && string.Equals(d.OriginalName, dll.Name, StringComparison.OrdinalIgnoreCase) && d.SignedValid);
                 if (proxy != null) { hit.ProxyFile = proxy.Name; hit.ProxyOriginal = proxy.OriginalName; }
                 hits.Add(hit);
             }
             return hits;
+        }
+
+        /// <summary>How much of a program NamesIn reads: code and strings come before an installer's appended data.</summary>
+        const int MaxNameRead = 32 << 20;
+
+        /// <summary>
+        /// (pure) Which of the DLL names occur in a program's bytes as text, ASCII or UTF-16, any case, as a whole name ("wwlib.dll" is not
+        /// in "xwwlib.dll"). One pass over the ".dll" endings, so many names cost no more than one.
+        /// </summary>
+        internal static HashSet<string> NamesIn(byte[] data, ICollection<string> names)
+        {
+            var found = new HashSet<string>(Util.IC);
+            if (data == null || names == null || names.Count == 0) return found;
+            foreach (int step in new[] { 1, 2 })   // 1: ASCII, 2: UTF-16
+            {
+                // the character at i, or \0 when it is none
+                char At(int i) => i < 0 || i + step > data.Length || (step == 2 && data[i + 1] != 0) || data[i] < 0x20 || data[i] > 0x7E ? '\0' : char.ToLowerInvariant((char)data[i]);
+                for (int i = 0; i + 4 * step <= data.Length; i++)
+                {
+                    if (data[i] != '.' || At(i) != '.' || At(i + step) != 'd' || At(i + 2 * step) != 'l' || At(i + 3 * step) != 'l') continue;
+                    if (IsNameChar(At(i + 4 * step))) continue;   // ".dllx"
+                    foreach (var n in names)
+                    {
+                        if (found.Contains(n) || !n.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) continue;
+                        int stem = n.Length - 4, k = 1;
+                        while (k <= stem && At(i - k * step) == char.ToLowerInvariant(n[stem - k])) k++;
+                        if (k > stem && !IsNameChar(At(i - k * step))) found.Add(n);
+                    }
+                }
+            }
+            return found;
+        }
+
+        static bool IsNameChar(char ch) => char.IsLetterOrDigit(ch) || ch == '_' || ch == '-' || ch == '.';
+
+        /// <summary>The first MaxNameRead bytes of a file (read only, also while it runs).</summary>
+        static byte[] Head(string path)
+        {
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                var b = new byte[(int)Math.Min(fs.Length, MaxNameRead)];
+                int n = 0, r;
+                while (n < b.Length && (r = fs.Read(b, n, b.Length - n)) > 0) n += r;
+                if (n < b.Length) Array.Resize(ref b, n);
+                return b;
+            }
         }
 
         /// <summary>
@@ -133,13 +189,15 @@ namespace Spor
 
         /// <summary>
         /// The side-loaded DLLs of a program on disk, checked once per program and scan, without a finding (Usb decides per place on the
-        /// drive whether a hit is one).
+        /// drive whether a hit is one). named: also DLLs the program only names in its code (persisted and running programs), not in the
+        /// folder of an installed program (Uninstall keys), whose own plugins are often unsigned.
         /// </summary>
-        public static List<SideloadHit> Look(Ctx c, string host)
+        public static List<SideloadHit> Look(Ctx c, string host, bool named = false)
         {
             if (string.IsNullOrEmpty(host) || !Rules.DrivePath.IsMatch(host) || !host.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return new List<SideloadHit>();
             host = c.RealCase(host);
-            if (c.Sideloads.TryGetValue(host, out var hits)) return hits;
+            var cache = named ? c.SideloadsNamed : c.Sideloads;   // apart: the files and USB checks must not see the named ones
+            if (cache.TryGetValue(host, out var hits)) return hits;
             hits = new List<SideloadHit>();
             try
             {
@@ -149,26 +207,34 @@ namespace Spor
                     var hostFile = FromDisk(host);
                     // cheap first: only a program that imports a DLL lying next to it needs signatures
                     var imported = hostFile.Pe.Imports.Where(i => !Ignored(i, KnownDlls)).Select(i => System.IO.Path.Combine(folder, i)).Where(File.Exists).ToList();
-                    if (imported.Count > 0)
+                    HashSet<string> inCode = null;
+                    if (named && !c.InInstalledFolder(host))
+                    {
+                        var beside = Directory.EnumerateFiles(folder, "*.dll").Take(500).Select(System.IO.Path.GetFileName).Where(n => !Ignored(n, KnownDlls)).ToList();
+                        if (beside.Count > 0 && hostFile.SignedValid) inCode = NamesIn(Head(host), beside);
+                    }
+                    if (imported.Count > 0 || inCode?.Count > 0)
                     {
                         // the imported DLLs always; the others (for a proxy's renamed original) up to 500
                         var dlls = imported.Concat(Directory.EnumerateFiles(folder, "*.dll").Take(500)).Distinct(Util.IC).Select(FromDisk).ToList();
-                        hits = Decide(hostFile, dlls, KnownDlls);
+                        hits = Decide(hostFile, dlls, KnownDlls, inCode);
                     }
                 }
             }
             catch (Exception e) { c.Err.Add("side-loading check of " + host + ": " + e.Message); }
-            return c.Sideloads[host] = hits;
+            return cache[host] = hits;
         }
 
         /// <summary>
         /// Look, and the program goes to the SUMMARY once (c.Find). Callers add the flag and details to their own lines (Files) or call
         /// Events (Persistence, Processes).
         /// </summary>
-        public static List<SideloadHit> For(Ctx c, string host)
+        public static List<SideloadHit> For(Ctx c, string host, bool named = false)
         {
-            var hits = Look(c, host);
-            if (hits.Count > 0 && c.SideloadsFound.Add(hits[0].Host.Path))
+            var all = Look(c, host, named);
+            // only DLLs without a SUMMARY line yet: the files module may have reported the imported ones before
+            var hits = all.Where(h => c.SideloadsFound.Add(h.Host.Path + "|" + h.Dll.Path)).ToList();
+            if (hits.Count > 0)
             {
                 // one SUMMARY line per program (a program with its ffmpeg and openssl DLLs is one finding), the DLLs on dll: sub-lines;
                 // time = the oldest DLL created
@@ -179,7 +245,7 @@ namespace Spor
                     var f = c.F(h.Dll.Path);
                     try { var ct = File.GetCreationTimeUtc(h.Dll.Path); if (!t.HasValue || ct < t) t = ct; } catch { }
                     // the status in brackets only when it is one (unsigned, invalid signature, ...); "not validly signed" is a detail
-                    var details = string.Join("; ", new[] { f.Status == "-" ? "not validly signed" : null, h.Evidence }.Where(x => !string.IsNullOrEmpty(x)));
+                    var details = string.Join("; ", new[] { f.Status == "-" ? "not validly signed" : null, h.Named ? SideloadHit.NamedText : null, h.Evidence }.Where(x => !string.IsNullOrEmpty(x)));
                     more.Add(("dll", Log.Item(f.Path, f.Status, details)));
                 }
                 var first = hits[0];
@@ -187,7 +253,7 @@ namespace Spor
                 var names = string.Join(", ", hits.Select(h => h.Dll.Name).Distinct(Util.IC));
                 c.Find(t, $"DLL side-loading: {c.File(first.Host.Path)}{signer}", $"side-loads {names}", new List<string> { Flag }, more);
             }
-            return hits;
+            return all;
         }
 
         /// <summary>

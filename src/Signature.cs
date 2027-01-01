@@ -38,7 +38,9 @@ namespace Spor
 
         /// <summary>Forget cached results (a new scan in the same window must see replaced files).</summary>
         static readonly ConcurrentDictionary<string, uint> catalogs = new ConcurrentDictionary<string, uint>(Util.IC);
-        public static void Reset() { cache.Clear(); catalogs.Clear(); names.Clear(); metas.Clear(); online = true; lock (stats) { Checks = 0; CheckTime = TimeSpan.Zero; } Package.Reset(); }
+        /// <summary>Signer and thumbprint of a catalog: many files share a few big catalogs, reading one takes longer than the check.</summary>
+        static readonly ConcurrentDictionary<string, (string Signer, string Thumbprint)> catalogSigners = new ConcurrentDictionary<string, (string, string)>(Util.IC);
+        public static void Reset() { cache.Clear(); catalogs.Clear(); catalogSigners.Clear(); names.Clear(); metas.Clear(); online = true; lock (stats) { Checks = 0; CheckTime = TimeSpan.Zero; } Package.Reset(); }
 
         /// <summary>Signature checks this scan (not the cached ones) and their time: the end line says where the scan's time goes.</summary>
         public static int Checks;
@@ -114,7 +116,12 @@ namespace Spor
                         {
                             r.Catalog = true;
                             if (cat.Length == 0) { r.Status = "invalid"; r.Reason = "catalog found but not readable"; return cache[path] = r; }
-                            Cert(cat, r); r.Signer = (r.Signer ?? "?") + " (catalog)";
+                            if (!catalogSigners.TryGetValue(cat, out var cs))
+                            {
+                                Cert(cat, r);
+                                catalogSigners[cat] = cs = (r.Signer, r.Thumbprint);
+                            }
+                            r.Signer = (cs.Signer ?? "?") + " (catalog)"; r.Thumbprint = cs.Thumbprint;
                             if (!catalogs.TryGetValue(cat, out var crc))   // many files share a few big catalogs
                             {
                                 crc = Verify(cat, true);
@@ -136,23 +143,25 @@ namespace Spor
                     case 0x80096001: r.Status = "invalid"; r.Reason = "signature malformed"; break;
                     default: r.Status = "invalid"; r.Reason = $"0x{rc:X8}"; break;
                 }
-                Cert(path, r);
-                if (r.Valid && r.Reason == null)
-                    try { var c2 = new X509Certificate2(X509Certificate.CreateFromSignedFile(path)); if (c2.NotAfter < DateTime.Now) r.Reason = "certificate expired " + c2.NotAfter.ToString("yyyy-MM-dd") + ", timestamped while valid"; } catch { }
+                var cert = Cert(path, r);   // reads the whole file: once
+                if (r.Valid && r.Reason == null && cert != null && cert.NotAfter < DateTime.Now)
+                    r.Reason = "certificate expired " + cert.NotAfter.ToString("yyyy-MM-dd") + ", timestamped while valid";
             }
             catch (Exception e) { r.Status = "no access"; r.Reason = e.Message; }
             return cache[path] = r;
         }
 
-        static void Cert(string file, Result r)
+        /// <summary>Signer and thumbprint of a signed file into r; the certificate, or null when it cannot be read.</summary>
+        static X509Certificate2 Cert(string file, Result r)
         {
             try
             {
                 var c = new X509Certificate2(X509Certificate.CreateFromSignedFile(file));
                 r.Signer = c.GetNameInfo(X509NameType.SimpleName, false);
                 r.Thumbprint = c.Thumbprint;
+                return c;
             }
-            catch { }
+            catch { return null; }
         }
 
         /// <summary>"status; signer X; thumbprint Y; note Z" for the FILES section (missing parts left out).</summary>

@@ -745,9 +745,56 @@ namespace Spor.Modules
         /// </summary>
         List<string> Modules(string prog)
         {
-            var hits = Sideload.For(c, prog);
+            var hits = Sideload.For(c, prog, named: true);
             foreach (var h in hits) Sideload.Events(c, h);
             return hits.Select(h => Sideload.ModuleLine(c, h)).ToList();
+        }
+
+        static readonly Regex OwnFolder = new Regex(@"^[a-z]:\\(?:ProgramData|Users\\[^\\]+)\\([^\\]+)\\[^\\]+$", Util.RX);
+        static readonly Regex NumberArgs = new Regex(@"^\d+(?:\s+\d+)?$", Util.RX);
+
+        /// <summary>
+        /// (pure) A Run entry whose folder is worth listing: a program outside Windows and Program Files with one or two numbers as its only
+        /// arguments (PlugX: "WINWORD.exe 243 527"), or in a folder right below ProgramData or the user profile that is named like the
+        /// Run value. A reason to list, no flag: a few normal programs have the name in common too.
+        /// </summary>
+        internal static bool ListsFolder(string prog, string args, string valueName)
+        {
+            if (string.IsNullOrEmpty(prog) || !Rules.DrivePath.IsMatch(prog) || Rules.InTrustedLocation(prog)) return false;
+            var own = OwnFolder.Match(prog);
+            if (own.Success && own.Groups[1].Value.Equals(valueName, StringComparison.OrdinalIgnoreCase)) return true;
+            return NumberArgs.IsMatch((args ?? "").Trim()) && (own.Success || !Regex.IsMatch(prog, @"^[a-z]:\\(?:(?:ProgramData|Users\\[^\\]+)\\)?[^\\]+$", Util.RX));
+        }
+
+        internal const int FolderFilesMax = 20;
+
+        /// <summary>
+        /// "folder file:" sub-line values: the files next to a Run entry's program (ListsFolder), DLLs and programs first, so a side-loaded
+        /// DLL and its encrypted payload are seen whatever the program does to load them. Says so when there is no DLL (removed, or never
+        /// there) or the folder cannot be read. Every listed file goes to FILES (hash).
+        /// </summary>
+        List<string> FolderFiles(string prog)
+        {
+            var res = new List<string>();
+            try
+            {
+                var real = c.RealCase(prog);
+                var dir = new DirectoryInfo(Path.GetDirectoryName(real));
+                if (!dir.Exists) return new List<string> { "folder gone" };
+                bool Is(FileInfo f, string ext) => f.Extension.Equals(ext, StringComparison.OrdinalIgnoreCase);
+                var files = dir.GetFiles().Where(f => !f.FullName.Equals(real, StringComparison.OrdinalIgnoreCase))
+                               .OrderBy(f => Is(f, ".dll") ? 0 : Is(f, ".exe") ? 1 : 2).ThenBy(f => f.Name, StringComparer.OrdinalIgnoreCase).ToList();
+                if (!files.Any(f => Is(f, ".dll"))) res.Add("no DLL in the folder");
+                foreach (var f in files.Take(FolderFilesMax))
+                {
+                    var s = c.F(f.FullName);
+                    res.Add(Log.Item(s.Path, s.Status, f.Length + " bytes" + ((f.Attributes & FileAttributes.Hidden) != 0 ? "; hidden" : "")));
+                }
+                if (files.Count > FolderFilesMax) res.Add($"+{files.Count - FolderFilesMax} more");
+            }
+            catch (UnauthorizedAccessException) { res.Add("no access"); }
+            catch (Exception e) { c.Err.Add("folder of " + prog + ": " + e.Message); }
+            return res;
         }
 
         /// <summary>Trusted program (location + valid signature, see Ctx.TrustedFile) with harmless arguments.</summary>
@@ -858,7 +905,7 @@ namespace Spor.Modules
             {
                 if (string.IsNullOrEmpty(prog) || !Rules.DrivePath.IsMatch(prog) || fl.Count > 0 || Rules.ArgsSuspicious(args)) return null;
                 var inProgramData = prog.StartsWith(Path.Combine(c.SystemDrive + "\\", "ProgramData") + "\\", StringComparison.OrdinalIgnoreCase);
-                if (!Rules.InTrustedLocation(prog) && !(inProgramData && Sideload.For(c, prog).Count == 0)) return null;
+                if (!Rules.InTrustedLocation(prog) && !(inProgramData && Sideload.For(c, prog, named: true).Count == 0)) return null;
                 if (!c.SignedOk(prog)) return null;
                 var s = (Signature.Check(prog).Signer ?? "").Replace(" (catalog)", "");
                 if (!Rules.TrustedSigners.Contains(s) || (who != null && !who.Equals(s, StringComparison.OrdinalIgnoreCase))) return null;
@@ -927,6 +974,8 @@ namespace Spor.Modules
                                     if (AggrProgram(c, prog, Cmd.Args(cmd), fl, mods.Count)) rt.Aggr(AggrUserApp);
                                 }
                             }
+                            // not for an entry the late whitelist hides: its files would be checked and hashed for nothing
+                            if (!(Aggr.Hide && rt.LastMarked) && ListsFolder(prog, Cmd.Args(cmd), n)) foreach (var f in FolderFiles(prog)) rt.More("folder file", f);
                             if (Rules.Strong(fl).Count > 0) c.Find(t, $"Run entry {Rules.Fix(n)} = {c.File(prog)}", FindingDetails(Rules.Fix(Cmd.Args(cmd)), false, null), fl);   // time = key changed
                         }
                         // late whitelist: the values a hidden same-command line had, on the line that stays (fixlists delete each value by name)
@@ -953,6 +1002,49 @@ namespace Spor.Modules
             return details.Length > 0 ? details : null;
         }
 
+        /// <summary>
+        /// The signatures of the programs these commands start, checked on several threads (Signature.Prewarm) before the loop that asks
+        /// for them one by one. A command or task that cannot be read is left to that loop, which reports it.
+        /// </summary>
+        void PrewarmPrograms(IEnumerable<string> commands) =>
+            c.PrewarmSignatures(commands.Where(x => !string.IsNullOrEmpty(x)).Distinct().Select(x => { try { return Cmd.Program(x, c.WinDir); } catch { return null; } }).ToList());
+
+        /// <summary>What a service runs: its ServiceDll when svchost hosts it, else its ImagePath; null without an ImagePath.</summary>
+        static string ServiceCommand(RegistryKey k, out string imagePath, out string dll)
+        {
+            dll = null;
+            imagePath = Convert.ToString(k.GetValue("ImagePath")) ?? "";
+            if (imagePath.Length == 0) return null;
+            using (var p = k.OpenSubKey("Parameters")) dll = Convert.ToString(p?.GetValue("ServiceDll"));
+            return !string.IsNullOrEmpty(dll) && Regex.IsMatch(imagePath, @"svchost\.exe", Util.RX) ? dll : imagePath;
+        }
+
+        /// <summary>The commands of the services' programs and DLLs, for PrewarmPrograms.</summary>
+        static List<string> ServiceCommands(RegistryKey svc)
+        {
+            var res = new List<string>();
+            foreach (var n in svc.GetSubKeyNames())
+                try { using (var k = svc.OpenSubKey(n)) if (k != null) res.Add(ServiceCommand(k, out _, out _)); }
+                catch { }
+            return res;
+        }
+
+        /// <summary>The commands and COM handler DLLs of the task files, for PrewarmPrograms.</summary>
+        List<string> TaskCommands(IEnumerable<string> files)
+        {
+            var res = new List<string>();
+            foreach (var f in files)
+                try
+                {
+                    var x = new XmlDocument(); x.LoadXml(Util.ReadText(f));
+                    var ns = new XmlNamespaceManager(x.NameTable); ns.AddNamespace("t", "http://schemas.microsoft.com/windows/2004/02/mit/task");
+                    foreach (XmlNode n in x.SelectNodes("//t:Actions/t:Exec/t:Command", ns)) res.Add(n.InnerText);
+                    foreach (XmlNode n in x.SelectNodes("//t:Actions/t:ComHandler/t:ClassId", ns)) res.Add(ComServer(n.InnerText).Dll);
+                }
+                catch { }
+            return res;
+        }
+
         void Services()
         {
             // the whitelist hides programs in Windows / Program Files with a valid signature by anyone, unless a strong flag says more
@@ -963,15 +1055,14 @@ namespace Spor.Modules
             try
             {
                 using (var svc = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services"))
+                {
+                    PrewarmPrograms(ServiceCommands(svc));
                     foreach (var n in svc.GetSubKeyNames())
                         using (var k = svc.OpenSubKey(n))
                         {
                             if (k == null) continue;
-                            var ip = Convert.ToString(k.GetValue("ImagePath")) ?? "";
-                            if (ip.Length == 0) continue;
-                            string dll = null;
-                            using (var p = k.OpenSubKey("Parameters")) dll = Convert.ToString(p?.GetValue("ServiceDll"));
-                            var cmd = !string.IsNullOrEmpty(dll) && Regex.IsMatch(ip, @"svchost\.exe", Util.RX) ? dll : ip;
+                            var cmd = ServiceCommand(k, out var ip, out var dll);
+                            if (cmd == null) continue;
                             var pf = ProgF(cmd, out var prog, out var fl, cmd == dll ? LoadsDll : LoadsProgram);
                             var disp = Log.Item(pf.Path, pf.Status);
                             // Autodetect sees every service, also the ones the whitelist hides (malware dressed as a Windows service)
@@ -1002,6 +1093,7 @@ namespace Spor.Modules
                             else c.Event(t, "SVC", null, text: $"service {n} ({st}) changed: {Util.Clip(Rules.Fix(ip), 120)}");
                             if ((Rules.Strong(fl).Count > 0 && !quietDriver) || unsignedAuto) c.Find(t, $"service {Rules.Fix(n)} ({st}): {disp}", FindingDetails(svArgs, dllLine != null, null), fl);   // time = key changed
                         }
+                }
             }
             catch (Exception e) { c.Err.Add("Services: " + e.Message); }
             var svt = new Table("@time", "[kind", "start", "!status", "<flags", "*service", ">program");
@@ -1120,6 +1212,7 @@ namespace Spor.Modules
             var tree = TreeTasks();
             registryOnlyTrusted = 0; windowsLeftovers = 0;
             var fileNames = new HashSet<string>(Util.IC);
+            PrewarmPrograms(TaskCommands(files));
             foreach (var f in files)
             {
                 try

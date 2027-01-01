@@ -259,5 +259,17 @@ namespace Spor.Tests
             Assert.True(sw.Elapsed.TotalSeconds < 1.0, $"{sw.Elapsed.TotalSeconds:N2} s for 50000 paths");
             Assert.Equal(0, hits);
         }
+
+        /// <summary>PlugX's Run entries: a program in a folder of its own, only numbers as arguments.</summary>
+        [Theory]
+        [InlineData(@"C:\Users\anna\OfficeWordwuaL\WINWORD.exe 243 527", true)]
+        [InlineData(@"""C:\Users\anna\OfficeWordwuaL\WINWORD.exe"" 479 53", true)]
+        [InlineData(@"C:\ProgramData\AdobeManagerENz\HPCustParticUI.exe 344", true)]
+        [InlineData(@"C:\ProgramData\Vendor\app.exe /background", false)]
+        [InlineData(@"C:\Users\anna\Steam\steam.exe -silent", false)]
+        [InlineData(@"C:\Users\anna\Steam\steam.exe", false)]
+        [InlineData(@"C:\Users\anna\AppData\Local\App\app.exe 1234", false)]
+        [InlineData(@"C:\Program Files\App\app.exe 243 527", false)]
+        public void PlugXRunEntry(string cmd, bool hit) => Assert.Equal(hit, Autodetect.Patterns.Match("cmd", cmd).Any(p => p.Family == "PlugX"));
     }
 }

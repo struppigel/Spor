@@ -91,33 +91,57 @@ namespace Spor
         public readonly Dictionary<string, string> Md5 = new Dictionary<string, string>(Util.IC);       // display path -> MD5 (FRST Search logs give only MD5)
         public readonly Dictionary<string, (long Size, DateTime Created, DateTime Modified)> Meta =
             new Dictionary<string, (long, DateTime, DateTime)>(Util.IC);                                 // display path -> size, created, modified (UTC)
-        /// <summary>Display path -> real path of the files to hash (F with hash on); FILES hashes the ones it lists (HashFile).</summary>
+        /// <summary>Display path -> real path of the files to hash (F with hash on); FILES hashes the ones it lists (HashAll).</summary>
         public readonly Dictionary<string, string> ToHash = new Dictionary<string, string>(Util.IC);
 
+        /// <summary>Files hashed at the same time: few, a hard disk has to seek between them.</summary>
+        internal static int HashThreads => Math.Max(1, Math.Min(Environment.ProcessorCount, 4));
+
         /// <summary>
-        /// Hashes a file F queued (ToHash) into Sha256 and Md5: the chosen algorithm and MD5 in one read (MD5 to meet FRST Search
-        /// lines). A file that cannot be read any more stays without a hash ("not hashed").
+        /// Hashes the files F queued (ToHash) into Sha256 and Md5, several at a time. A file that cannot be read any more stays without
+        /// a hash ("not hashed"). HashTime gets the wall-clock time.
         /// </summary>
-        public void HashFile(string disp)
+        public void HashAll(IEnumerable<string> disps)
         {
-            if (!ToHash.TryGetValue(disp, out var real) || Sha256.ContainsKey(disp)) return;
+            var todo = disps.Where(d => ToHash.ContainsKey(d) && !Sha256.ContainsKey(d)).Distinct(Util.IC).Select(d => (Disp: d, Real: ToHash[d])).ToList();
+            if (todo.Count == 0) return;
             var sw = Stopwatch.StartNew();
+            var res = new (string Hash, string Md5, long Bytes)[todo.Count];
+            // one file at a time from the list (no chunks per thread): sizes differ from a few KB to hundreds of MB
+            System.Threading.Tasks.Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(Enumerable.Range(0, todo.Count), System.Collections.Concurrent.EnumerablePartitionerOptions.NoBuffering),
+                new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = HashThreads }, i => res[i] = Hashes(todo[i].Real, Opt.Algo));
+            for (int i = 0; i < todo.Count; i++)
+            {
+                HashBytes += res[i].Bytes;
+                if (res[i].Hash != null) Sha256[todo[i].Disp] = res[i].Hash;
+                if (res[i].Md5 != null) Md5[todo[i].Disp] = res[i].Md5;
+            }
+            HashFiles += todo.Count; HashTime += sw.Elapsed;
+        }
+
+        /// <summary>
+        /// The chosen algorithm and MD5 of a file in one read (MD5 to meet FRST Search lines; null when it is the chosen one), and the
+        /// bytes read; no hashes when the file cannot be read.
+        /// </summary>
+        internal static (string Hash, string Md5, long Bytes) Hashes(string real, string algo)
+        {
+            long bytes = 0;
             try
             {
                 using (var fs = new FileStream(real, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 20, FileOptions.SequentialScan))
-                using (var a = HashAlgorithm.Create(Opt.Algo))
+                using (var a = HashAlgorithm.Create(algo))
                 using (var m = MD5.Create())
                 {
-                    bool both = !Opt.Algo.Equals("MD5", StringComparison.OrdinalIgnoreCase);
+                    bool both = !algo.Equals("MD5", StringComparison.OrdinalIgnoreCase);
                     var buf = new byte[1 << 20]; int n;
-                    while ((n = fs.Read(buf, 0, buf.Length)) > 0) { a.TransformBlock(buf, 0, n, null, 0); if (both) m.TransformBlock(buf, 0, n, null, 0); HashBytes += n; }
+                    while ((n = fs.Read(buf, 0, buf.Length)) > 0) { a.TransformBlock(buf, 0, n, null, 0); if (both) m.TransformBlock(buf, 0, n, null, 0); bytes += n; }
                     a.TransformFinalBlock(buf, 0, 0);
-                    Sha256[disp] = BitConverter.ToString(a.Hash).Replace("-", "");
-                    if (both) { m.TransformFinalBlock(buf, 0, 0); Md5[disp] = BitConverter.ToString(m.Hash).Replace("-", ""); }
+                    if (both) m.TransformFinalBlock(buf, 0, 0);
+                    string Hex(HashAlgorithm h) => BitConverter.ToString(h.Hash).Replace("-", "");
+                    return (Hex(a), both ? Hex(m) : null, bytes);
                 }
             }
-            catch { }
-            HashFiles++; HashTime += sw.Elapsed;
+            catch { return (null, null, bytes); }
         }
 
         /// <summary>What hashing cost this scan (for the end line: where the scan's time goes).</summary>
@@ -127,7 +151,9 @@ namespace Spor
 
         /// <summary>Side-loading results per host program (Sideload.For), so each program is checked once per scan.</summary>
         public readonly Dictionary<string, List<SideloadHit>> Sideloads = new Dictionary<string, List<SideloadHit>>(Util.IC);
-        /// <summary>Host programs whose side-loading is in the SUMMARY already (Sideload.For).</summary>
+        /// <summary>The same with DLLs a program only names in its code (persisted and running programs, Sideload.Look's named).</summary>
+        public readonly Dictionary<string, List<SideloadHit>> SideloadsNamed = new Dictionary<string, List<SideloadHit>>(Util.IC);
+        /// <summary>Host programs with a DLL ("host|dll") whose side-loading is in the SUMMARY already (Sideload.For).</summary>
         public readonly HashSet<string> SideloadsFound = new HashSet<string>(Util.IC);
         /// <summary>Side-loading details already on a timeline line (Sideload.Claim), so no line gets them twice.</summary>
         public readonly HashSet<string> SideloadLines = new HashSet<string>(Util.IC);
@@ -673,6 +699,14 @@ namespace Spor
             return SignedOk(Signature.Check(real));
         }
 
+        /// <summary>
+        /// Signature.Prewarm for paths as TrustedFile, SignedOk and ByTrustedSigner get them (any case, app execution aliases): they
+        /// then find the results in the cache. A path without a drive is left out.
+        /// </summary>
+        public void PrewarmSignatures(IEnumerable<string> paths) =>
+            Signature.Prewarm(paths.Where(p => !string.IsNullOrEmpty(p) && Rules.DrivePath.IsMatch(p)).Distinct(Util.IC)
+                                   .Select(RealCase).Select(p => Alias(p) ?? p).ToList());
+
         /// <summary>Files AsCode found to be PE files under a data file's name (full paths, as RealCase gives them).</summary>
         readonly HashSet<string> codeFiles = new HashSet<string>(Util.IC), notCode = new HashSet<string>(Util.IC);
 
@@ -898,7 +932,7 @@ namespace Spor
                 {
                     try { var fm = new FileInfo(real); Meta[disp] = (fm.Length, fm.CreationTimeUtc, fm.LastWriteTimeUtc); } catch { }
                     // hash only when asked; the signature always (the whitelist decides by it, so the log must show it).
-                    // The hash itself waits for FILES (HashFile): only the files it lists are read in full.
+                    // The hash itself waits for FILES (HashAll): only the files it lists are read in full.
                     if (hash && !Opt.NoHash)
                         try
                         {

@@ -325,6 +325,7 @@ namespace Spor.Modules
             var padded = new Dictionary<string, string>(Util.IC);   // file -> "padded: N MB of byte 0xXX"
             var topFiles = new List<FileInfo>();                    // new files of other types right in a folder of tops
             var topDirs = new List<DirectoryInfo>();                // new random-named folders there
+            var candidates = new List<(FileInfo F, bool Arch, string Pad)>();   // new files; the whitelist's checks follow after the walk
             foreach (var (root, arch) in roots)
             {
                 if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) continue;
@@ -378,32 +379,42 @@ namespace Spor.Modules
                             if (top) topFiles.Add((FileInfo)it);   // no shortcut belongs there
                             continue;
                         }
-                        var rel = it.FullName.Length > 2 ? it.FullName.Substring(2) : it.FullName;
-                        // known-noise folders hide only files without flags and, for executables, with a valid signature
-                        if (Rules.Whitelist && noise.IsMatch(rel) && Rules.Flags(it.FullName).Count == 0 && pad == null && c.SignedOk(it.FullName))
-                        {
-                            var m = noise.Match(rel); var k = it.FullName.Substring(0, 2 + m.Index + m.Length);
-                            qk[k] = qk.TryGetValue(k, out var n) ? n + 1 : 1;
-                            continue;
-                        }
-                        // .NET's BreadcrumbStore: empty marker files named after assemblies ("netcore,DryIoc.dll"); a file with content stays
-                        if (Rules.Whitelist && Breadcrumb.IsMatch(rel) && ((FileInfo)it).Length == 0)
-                        {
-                            var k = it.FullName.Substring(0, 2) + Breadcrumb.Match(rel).Value;
-                            qk[k] = qk.TryGetValue(k, out var n) ? n + 1 : 1;
-                            continue;
-                        }
-                        // a new folder below System32: a Windows update's files are validly signed (hidden); the rest is evidence
-                        if (Rules.Whitelist && InNewWindowsFolder(it.FullName) && SignedInNewWindowsFolder(it.FullName)) continue;
-                        found.Add(((FileInfo)it, isArch));
-                        if (RemoteAccess.Installer.IsMatch(it.Name) && Rules.DropLocation(it.FullName)) c.NewPrograms.Add(it.FullName);
+                        candidates.Add(((FileInfo)it, isArch, pad));
                     }
                 }
             }
 
-            // the checks below (well-known signer, Windows' own, timestomping candidates, the lines) ask for the signatures of nearly
-            // all of these: on several threads first (Signature.Prewarm)
-            Signature.Prewarm(found.Select(f => f.F.FullName).Concat(back.Select(b => b.F.FullName)).ToList());
+            // which of them the whitelist hides: nearly all need a signature check, thousands in an update's folders, so these run on
+            // several threads first (Signature.Prewarm), not one by one during the walk
+            string Rel(string p) => p.Length > 2 ? p.Substring(2) : p;
+            // .NET's BreadcrumbStore: empty marker files named after assemblies ("netcore,DryIoc.dll"); a file with content stays
+            bool Marker(FileInfo f, string rel) => Breadcrumb.IsMatch(rel) && f.Length == 0;
+            Signature.Prewarm(candidates.Where(x => !(Rules.Whitelist && Marker(x.F, Rel(x.F.FullName)))).Select(x => x.F.FullName).ToList());
+            foreach (var (f, isArch, pad) in candidates)
+            {
+                var full = f.FullName;
+                var rel = Rel(full);
+                // known-noise folders hide only files without flags and, for executables, with a valid signature
+                if (Rules.Whitelist && noise.IsMatch(rel) && Rules.Flags(full).Count == 0 && pad == null && c.SignedOk(full))
+                {
+                    var m = noise.Match(rel); var k = full.Substring(0, 2 + m.Index + m.Length);
+                    qk[k] = qk.TryGetValue(k, out var n) ? n + 1 : 1;
+                    continue;
+                }
+                if (Rules.Whitelist && Marker(f, rel))
+                {
+                    var k = full.Substring(0, 2) + Breadcrumb.Match(rel).Value;
+                    qk[k] = qk.TryGetValue(k, out var n) ? n + 1 : 1;
+                    continue;
+                }
+                // a new folder below System32: a Windows update's files are validly signed (hidden); the rest is evidence
+                if (Rules.Whitelist && InNewWindowsFolder(full) && SignedInNewWindowsFolder(full)) continue;
+                found.Add((f, isArch));
+                if (RemoteAccess.Installer.IsMatch(f.Name) && Rules.DropLocation(full)) c.NewPrograms.Add(full);
+            }
+
+            // the timestomping candidates' signatures too (Backdated)
+            Signature.Prewarm(back.Select(b => b.F.FullName).ToList());
             // per folder: up to PerDir files one by one, else one line for the folder (installers unpack hundreds of DLLs)
             int per = c.Opt.PerDir, withUrl = 0;
             // folders with a new program: padding next to one (same folder or the folder above) is a strong sign

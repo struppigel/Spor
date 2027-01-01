@@ -629,32 +629,37 @@ namespace Spor.Modules
                 }
                 bool Tunneled(long id) => named.TryGetValue(id, out var l) && l.Any(x => vacated.TryGetValue(x.Key, out var v) && v.Any(t => t <= x.T.AddSeconds(1) && t >= x.T.AddSeconds(-16)));
 
-                foreach (var kv in infoChange)
+                var changed = infoChange.Select(kv => (Id: kv.Key, T: kv.Value, Path: PathOf(vol, kv.Key))).Where(x => x.Path != null && File.Exists(x.Path)).ToList();   // else deleted since
+                // the signatures TrustedFile asks for below, on several threads first
+                if (Rules.Whitelist) c.PrewarmSignatures(changed.Select(x => x.Path).Where(p => Types.IsMatch(p) && Rules.InTrustedLocation(p) && Rules.Flags(p).Count == 0));
+                var scored = new List<(DateTime When, int Score, string Path, DateTime Created, DateTime Modified, List<string> Signals)>();
+                foreach (var (id, when, path) in changed)
                 {
-                    var path = PathOf(vol, kv.Key);
-                    if (path == null || !File.Exists(path)) continue;   // deleted since
                     if (Rules.Whitelist && (!Types.IsMatch(path) || (c.TrustedFile(path) && Signature.Applies(path)))) continue;   // data files, signed executables in Windows / Program Files
                     DateTime ct, mt;
                     try { ct = File.GetCreationTimeUtc(path); mt = File.GetLastWriteTimeUtc(path); } catch { continue; }
                     int score = 0; var sig = new List<string>();
                     Round(ct, "creation time", true, ref score, sig);
                     Round(mt, "modification time", false, ref score, sig);
-                    if (created.TryGetValue(kv.Key, out var cr))
+                    if (created.TryGetValue(id, out var cr))
                     {
                         if (ct < cr.AddDays(-1))
                         {
                             // not when tunneled: safe-save replaced the name within 15 s, NTFS kept the old creation time
-                            if (!Tunneled(kv.Key)) { score += 4; sig.Add($"creation time {Log.T(ct)} is before the file was actually created ({Log.T(cr)}, change journal)"); }
+                            if (!Tunneled(id)) { score += 4; sig.Add($"creation time {Log.T(ct)} is before the file was actually created ({Log.T(cr)}, change journal)"); }
                         }
                     }
-                    else if (score > 0 && ct < kv.Value.AddDays(-7) && mt < kv.Value.AddDays(-7))
+                    else if (score > 0 && ct < when.AddDays(-7) && mt < when.AddDays(-7))
                     {
                         score += 1; sig.Add("both times are more than 7 days before the timestamp change");
                     }
                     if (score < (Rules.Whitelist ? MinScore : 1)) continue;
-                    if (Rules.Whitelist && FrstSqlite(path, kv.Value)) continue;   // FRST's own SQLite DLLs (C:\FRST\bin)
-                    found.Add((kv.Value, score, c.F(path).Path, c.F(path).Status, ct, mt, sig));
+                    if (Rules.Whitelist && FrstSqlite(path, when)) continue;   // FRST's own SQLite DLLs (C:\FRST\bin)
+                    scored.Add((when, score, path, ct, mt, sig));
                 }
+                c.PrewarmSignatures(scored.Select(x => x.Path));   // F checks each
+                foreach (var x in scored)
+                    found.Add((x.When, x.Score, c.F(x.Path).Path, c.F(x.Path).Status, x.Created, x.Modified, x.Signals));
             }
         }
 

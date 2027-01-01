@@ -61,6 +61,45 @@ namespace Spor.Tests
             Assert.Equal("loaded by tool.exe (signed by Some Developer)", hit.DllDetails);
         }
 
+        /// <summary>PlugX: WINWORD.exe loads wwlib.dll with LoadLibrary, so the import table does not have it.</summary>
+        [Fact]
+        public void ADllTheProgramOnlyNamesCountsWhenAskedFor()
+        {
+            var dir = @"C:\Users\anna\OfficeWordwuaL\";
+            var host = Host(dir + "WINWORD.exe", true, "KERNEL32.dll");
+            var dlls = new[] { Dll(dir + "wwlib.dll", false), Dll(dir + "other.dll", false), Dll(dir + "signed.dll", true), Dll(dir + "version.dll", false) };
+            Assert.Empty(Sideload.Decide(host, dlls, Known));   // files and USB checks: imports only
+            var hit = Assert.Single(Sideload.Decide(host, dlls, Known, new[] { "WWLIB.dll", "signed.dll", "version.dll" }));
+            Assert.True(hit.Named);
+            Assert.Equal("wwlib.dll", hit.Dll.Name);
+            Assert.Equal("loaded by WINWORD.exe (signed by Some Developer); named in the program, loaded at run time", hit.DllDetails);
+            Assert.Empty(Sideload.Decide(Host(dir + "WINWORD.exe", false), dlls, Known, new[] { "wwlib.dll" }));
+            Assert.Empty(Sideload.Decide(Host(@"C:\Program Files\Office\WINWORD.exe", true), dlls, Known, new[] { "wwlib.dll" }));
+        }
+
+        [Fact]
+        public void AnImportedDllIsNoNamedOne()
+        {
+            var host = Host(Temp + "a.exe", true, "helper.dll");
+            var hit = Assert.Single(Sideload.Decide(host, new[] { Dll(Temp + "helper.dll", false) }, Known, new[] { "helper.dll" }));
+            Assert.False(hit.Named);
+        }
+
+        [Fact]
+        public void NamesInFindsWholeNamesInAsciiAndUtf16()
+        {
+            var names = new[] { "wwlib.dll", "hpcustpartui.dll", "my lib.dll", "lib.dll", "gone.dll" };
+            byte[] A(string s) => System.Text.Encoding.ASCII.GetBytes(s);
+            byte[] U(string s) => System.Text.Encoding.Unicode.GetBytes(s);
+            Assert.Equal(new[] { "wwlib.dll" }, Sideload.NamesIn(A("\0\0WWLIB.DLL\0x"), names));
+            Assert.Equal(new[] { "hpcustpartui.dll" }, Sideload.NamesIn(A("abc").Concat(U("HPCustPartUI.dll")).ToArray(), names));   // odd offset
+            Assert.Equal(new[] { "wwlib.dll" }, Sideload.NamesIn(A(@"%s\wwlib.dll"), names));
+            Assert.Equal(new[] { "my lib.dll" }, Sideload.NamesIn(A("\0my lib.dll"), new[] { "my lib.dll" }));
+            Assert.Empty(Sideload.NamesIn(A("xwwlib.dll wwlib.dllx wwlib.dl"), names));
+            Assert.Empty(Sideload.NamesIn(new byte[0], names));
+            Assert.Empty(Sideload.NamesIn(null, names));
+        }
+
         [Fact]
         public void UnsignedHostIsNotChecked()
         {

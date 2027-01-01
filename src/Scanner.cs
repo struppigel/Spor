@@ -129,6 +129,7 @@ namespace Spor
             using (var c = new Ctx(o))
             {
                 var startErr = c.Err.ToList(); c.Err.Clear();
+                times.Add($"startup {total.Elapsed.TotalSeconds:N1} s");   // users and their hives
                 for (int i = 0; i < mods.Count; i++)
                 {
                     var m = mods[i];
@@ -147,9 +148,11 @@ namespace Spor
                 }
                 progress?.Invoke("Writing the log", mods.Count, mods.Count);
                 c.Err.Clear();
+                var csw = Stopwatch.StartNew();
                 Correlate.Run(c);   // checks across modules (script-runtime launchers); its errors go to the header
                 startErr.AddRange(c.Err); c.Err.Clear();
                 c.ApplyMarks();     // flags modules gave a file (Defender detected it, ...) on all its timeline events
+                times.Add($"correlate {csw.Elapsed.TotalSeconds:N1} s");
 
                 // known malware (curated patterns) over everything collected; before the timeline, so its file lines get !known-malware.
                 // Signers of files first checked by the timeline: a second pass after it (SUMMARY findings only).
@@ -158,7 +161,9 @@ namespace Spor
                 try { Autodetect.Run(c); }
                 catch (Exception e) { c.Err.Add($"Autodetect FAILED: {e.GetType().Name}: {e.Message}"); }
                 asw.Stop();
+                var tsw = Stopwatch.StartNew();
                 var timeline = Timeline(c, out var rows);
+                times.Add($"timeline {tsw.Elapsed.TotalSeconds:N1} s");
                 asw.Start();
                 try { Autodetect.Companies(c); }
                 catch (Exception e) { c.Err.Add($"Autodetect FAILED: {e.GetType().Name}: {e.Message}"); }
@@ -900,6 +905,18 @@ namespace Spor
             return res;
         }
 
+        /// <summary>
+        /// (pure) A jump list or ShellBags line flagged only for a folder with an invisible name on another drive (Rules.BlankFolder): it
+        /// has no SUMMARY line of its own, Downloads writes one per folder.
+        /// </summary>
+        internal static bool BlankFolderOnly(Row r)
+        {
+            var src = (r.Src ?? "").Split(' ');
+            var strong = Rules.Strong(r.Flags);
+            return src.All(x => x == "JMP" || x == "BAG" || x == "OPN") && (src.Contains("JMP") || src.Contains("BAG"))
+                   && strong.Count > 0 && strong.All(f => f == Modules.Usb.WormFlag);
+        }
+
         static void Summary(Ctx c, Log log, List<Row> rows)
         {
             log.W();
@@ -915,7 +932,7 @@ namespace Spor
                 bool hints = strong.Count > 0 || (Rules.DrivePath.IsMatch(r.Obj ?? "") && strongFolders.Contains(Util.Folder(r.Obj)));
                 return hints ? strong.Concat(Rules.HintsOf(r.Flags)).ToList() : strong;
             }
-            var (flagged, knownMore) = FoldKnown(FoldFolders(FoldExclusions(rows.Where(r => Shown(r).Count > 0).ToList()), r => string.Join(" ", Shown(r))), Shown);
+            var (flagged, knownMore) = FoldKnown(FoldFolders(FoldExclusions(rows.Where(r => Shown(r).Count > 0 && !BlankFolderOnly(r)).ToList()), r => string.Join(" ", Shown(r))), Shown);
             var lolbins = rows.Where(r => r.Flags.Contains("!lolbin") && Rules.DrivePath.IsMatch(r.Obj ?? "")).Select(r => Util.Leaf(r.Obj)).Distinct(Util.IC).ToList();
             var t = new Table("@time", "[from", "*item", "!status", "=details", "<flags");
             // sorted by time, oldest first; findings without a time (signatures, Run dialog, ...) at the end, in module order
@@ -1143,9 +1160,9 @@ namespace Spor
                 if (hidden > 0)
                     log.Comment($"Hidden: {Util.Plural(hidden, "validly signed file", "validly signed files")} no section above shows (Windows drivers and system files, programs of trusted services); -nowhitelist lists them.");
                 var t = new Table("*file", ">" + c.Opt.Algo.ToLowerInvariant(), "signature");
+                c.HashAll(files);
                 foreach (var k in files)
                 {
-                    c.HashFile(k);
                     c.Sha256.TryGetValue(k, out var h); c.Signer.TryGetValue(k, out var sg); c.Version.TryGetValue(k, out var vi); c.AmSha1.TryGetValue(k, out var am);
                     c.Md5.TryGetValue(k, out var md5); bool meta = c.Meta.TryGetValue(k, out var fm);
                     var (sig, fileLine, versionLine) = FileParts(sg, vi, am?.ToUpperInvariant(), md5, meta ? fm.Size.ToString() : null,

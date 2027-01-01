@@ -153,6 +153,10 @@ path	*\programdata\intel\_\	HIUPAN	install folder of the USB worm	C:\ProgramData
 path	/^[a-z]:\\(?:ProgramData\\(?!Eltima|Electronic Team)(?:[^\\]+\\)*|(?:_+\\)*)u2ec\.dll$/ key=\u2ec.dll	HIUPAN	worm DLL, side-loaded by UsbConfig.exe	E:\u2ec.dll	0
 path	*:\_\_\_\_\	HIUPAN	nested "_" folders on a USB drive with the worm's copy	E:\_\_\_\_\_\_\_\_\UsbConfig.exe	0
 
+# PlugX USB worm: a validly signed program (WINWORD.exe of Office 2007, HPCustParticUI.exe) in a folder of its own right below ProgramData or the
+# user profile side-loads a DLL. Its Run entries (machine and user) have one or two numbers as the only arguments. In 991 logs only on one infected PC.
+cmd	/^"?[a-z]:\\(?:ProgramData|Users\\[^\\"]+)\\[^\\"]+\\[^\\"]+\.exe"?\s+\d{2,4}(?:\s+\d{2,4})?\s*$/ key=.exe	PlugX	signed program in a folder of its own, started with only numbers (USB worm, DLL side-loading)	C:\Users\anna\OfficeWordwuaL\WINWORD.exe 243 527	0
+
 # Proxyware
 path	*\diagnosticsnet\	Proxyware	proxyware / browser injector folder (DiagnosticsNET)	C:\ProgramData\DiagnosticsNET\x.exe	82,19117,19119
 path	*\gamesavings\	Proxyware	proxyware / browser injector folder (GameSavings)	C:\ProgramData\GameSavings\x.exe	19118,19121

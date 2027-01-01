@@ -65,6 +65,25 @@ namespace Spor.Tests
             Assert.Equal("unsigned", Signature.Check(pairs.Last().Warm).Status);
         }
 
+        /// <summary>The signer of a catalog is read once and kept: the next files of the same catalog must get it too.</summary>
+        [Fact]
+        public void FilesOfOneCatalogHaveTheSameSigner()
+        {
+            var source = new[] { "cmd.exe", "notepad.exe", "ntdll.dll", "kernel32.dll" }.Select(n => Path.Combine(Environment.SystemDirectory, n))
+                .Where(File.Exists).Select((s, i) => Copy(s, $"s{i}_" + Path.GetFileName(s))).FirstOrDefault(p => Signature.Check(p).Catalog);
+            Assert.NotNull(source);   // Windows signs at least one of them through a catalog
+            var first = Signature.Check(source);
+            Assert.EndsWith(" (catalog)", first.Signer);
+            Assert.False(string.IsNullOrEmpty(first.Thumbprint));
+            var more = Enumerable.Range(0, 6).Select(i => Copy(source, $"same{i}.exe")).ToList();
+            Signature.Prewarm(more.Take(3));
+            foreach (var p in more)
+            {
+                var r = Signature.Check(p);
+                Assert.Equal((first.Status, first.Signer, first.Thumbprint, first.Reason, first.Catalog), (r.Status, r.Signer, r.Thumbprint, r.Reason, r.Catalog));
+            }
+        }
+
         [Fact]
         public void PrewarmSkipsWhatCheckWouldNotCheck()
         {

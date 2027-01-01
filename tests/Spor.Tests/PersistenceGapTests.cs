@@ -124,5 +124,18 @@ namespace Spor.Tests
             foreach (var f in new[] { Persistence.TypeLibFlag, Persistence.PsProfileFlag, Rules.HiddenVmFlag, Security.HiddenExclusionsFlag, Security.AppControlFlag })
                 Assert.Contains(Rules.FlagLegend, l => l.StartsWith(f + " = ", StringComparison.Ordinal));
         }
+
+        /// <summary>Run entries whose folder is listed: only numbers as arguments, or a folder named like the value.</summary>
+        [Theory]
+        [InlineData(@"C:\ProgramData\AdobeManagerENz\HPCustParticUI.exe", "344", "x", true)]
+        [InlineData(@"C:\Users\anna\OfficeWordwuaL\WINWORD.exe", "", "OfficeWordwuaL", true)]
+        [InlineData(@"C:\Users\anna\AppData\Roaming\Abc\a.exe", "243 527", "x", true)]
+        [InlineData(@"C:\Users\anna\AppData\Local\Discord\Update.exe", "--processStart Discord.exe", "Discord", false)]
+        [InlineData(@"C:\ProgramData\Vendor\a.exe", "/background", "x", false)]
+        [InlineData(@"C:\Program Files\App\a.exe", "344", "App", false)]
+        [InlineData(@"C:\ProgramData\a.exe", "344", "x", false)]        // the folder would be ProgramData itself
+        [InlineData(@"C:\Users\anna\a.exe", "344", "anna", false)]
+        [InlineData(null, "344", "x", false)]
+        public void ListsFolder(string prog, string args, string value, bool lists) => Assert.Equal(lists, Spor.Modules.Persistence.ListsFolder(prog, args, value));
     }
 }
